@@ -107,6 +107,8 @@ async fn replied_run_records_steps_and_final() {
     }
     assert_eq!(steps, seen, "on_step 收到的步骤应与落库的一致");
     assert_eq!(steps.iter().map(|s| s.seq).collect::<Vec<_>>(), (1..=steps.len() as u32).collect::<Vec<_>>());
+    let launch = steps.iter().find(|s| s.kind == StepKind::Launch).unwrap();
+    assert!(launch.detail.ends_with("· 模型 默认"), "没指定模型时写「默认」：{}", launch.detail);
     // 运行时配置带的是本次的触发消息
     let rt: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(paths::workspaces_dir().join("b1/test-group/beetle.runtime.json")).unwrap(),
@@ -410,4 +412,16 @@ fn run_once_future_is_send(input: RunInput, deps: &RunnerDeps) {
     fn is_send<T: Send>(_: &T) {}
     let f = run_once(input, deps, CancellationToken::new(), |_s: &StepRecord| {});
     is_send(&f);
+}
+
+#[tokio::test]
+async fn launch_step_shows_selected_model() {
+    let env = env();
+    let deps = deps(&env, Some(replay(&env, "claude-ok.jsonl", 0)));
+    let mut inp = input(Engine::Claude);
+    inp.bot.model = Some("  haiku ".into());
+    let (_rec, out, seen) = run(inp, &deps, CancellationToken::new()).await;
+    assert_eq!(out, Outcome::Replied("OK".into()));
+    let launch = seen.iter().find(|s| s.kind == StepKind::Launch).unwrap();
+    assert!(launch.detail.ends_with("· 模型 haiku"), "{}", launch.detail);
 }

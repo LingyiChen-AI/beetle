@@ -434,8 +434,8 @@ export interface ModelOption {
   id: string;
   label: string;
 }
-/** 实时取引擎当前账号可用的模型（各跑一次 CLI，3～8 秒）；取不到返回空列表。 */
-export const listEngineModels = (engine: Engine) => invoke<ModelOption[]>("list_engine_models", { engine });
+/** 引擎当前账号可用的模型（跑一次 CLI，3～8 秒）。后端缓存 30 分钟，`refresh` 强制重新取；取不到返回空列表。 */
+export const listEngineModels = (engine: Engine, refresh = false) => invoke<ModelOption[]>("list_engine_models", { engine, refresh });
 export const envFix = (id: string) => invoke<void>("env_fix", { id });
 
 export interface RawLog {

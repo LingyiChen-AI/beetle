@@ -1,16 +1,32 @@
 // 机器人设置：名称、引擎、模型、超时、并发、App ID / Secret、禁止清单追加、删除。
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ExternalLink, Eye, EyeOff, Lock, Save, Trash2 } from "lucide-react";
+import { ExternalLink, Eye, EyeOff, Lock, RefreshCw, Save, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { deleteBot, errText, listEngineModels, saveBot, startBot, stopBot, type Bot, type BotView, type ModelOption, type TriggerMode } from "../../api";
 import { useToast } from "../common";
-import { NumberInput, Segmented } from "../ui";
+import { NumberInput, Segmented, Select, type SelectOption } from "../ui";
 
 export const TRIGGER_MODES: [TriggerMode, string][] = [
   ["mention", "@ 机器人"],
   ["pr_link", "群里发 PR 链接自动触发"],
   ["both", "两者都可"],
 ];
+
+/**
+ * 模型下拉的选项：第一项「默认」（不指定），其后是实时取到的模型。后端给的显示名形如「名称 · 说明」，
+ * 拆成选项标题和说明，说明末尾带上模型 ID。已保存的模型不在列表里（还在加载、换了账号）时也保留一项，免得显示成空。
+ */
+export function modelOptions(models: ModelOption[] | null, current: string | null | undefined): SelectOption<string>[] {
+  const opts: SelectOption<string>[] = [{ value: "", label: "默认", description: "用引擎自己的默认模型" }];
+  for (const m of models ?? []) {
+    const [name, ...rest] = m.label.split(" · ");
+    const desc = [...rest, name === m.id ? "" : m.id].filter(Boolean).join(" · ");
+    opts.push({ value: m.id, label: name || m.id, description: desc || undefined });
+  }
+  const cur = current?.trim();
+  if (cur && !opts.some((o) => o.value === cur)) opts.push({ value: cur, label: cur, description: "当前已保存的模型" });
+  return opts;
+}
 
 export default function ConfigTab({
   view,
@@ -40,8 +56,9 @@ export default function ConfigTab({
 
   const set = <K extends keyof Bot>(k: K, v: Bot[K]) => setForm((f) => ({ ...f, [k]: v }));
 
-  // 模型候选：按当前选的引擎实时取（跑一次 CLI，几秒）
+  // 模型候选：按当前选的引擎取（后端缓存 30 分钟；点刷新强制重新取）
   const [models, setModels] = useState<ModelOption[] | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
     let alive = true;
     setModels(null);
@@ -52,6 +69,19 @@ export default function ConfigTab({
       alive = false;
     };
   }, [form.engine]);
+  const refreshModels = async () => {
+    const engine = form.engine;
+    setRefreshing(true);
+    try {
+      const m = await listEngineModels(engine, true);
+      setModels(m);
+      toast(m.length ? `已刷新，${m.length} 个模型可选` : "没取到模型列表（引擎没装或没登录）", m.length ? "ok" : "warn");
+    } catch (e) {
+      toast(`刷新失败：${errText(e)}`, "err");
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const appIdChanged = form.app_id.trim() !== view.bot.app_id;
 
@@ -156,27 +186,35 @@ export default function ConfigTab({
             <label className="lbl" htmlFor="cfg-model">
               模型
             </label>
-            <input
+            <Select
               id="cfg-model"
-              className="inp"
-              list="cfg-model-list"
-              placeholder="留空用引擎默认模型"
+              ariaLabel="模型"
+              testId="cfg-model"
               value={form.model ?? ""}
-              onChange={(e) => set("model", e.target.value)}
+              disabled={models === null}
+              placeholder="正在获取可用模型…"
+              options={modelOptions(models, form.model)}
+              onChange={(v) => set("model", v || null)}
             />
-            <datalist id="cfg-model-list">
-              {(models ?? []).map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </datalist>
-            <div data-testid="cfg-model-hint" style={{ color: "var(--dim)", fontSize: 12, marginTop: 4 }}>
-              {models === null
-                ? "正在获取可用模型…"
-                : models.length
-                  ? `本机 ${models.length} 个可选（点输入框选），也可以手填`
-                  : "没取到模型列表（引擎没装或没登录），可以手填模型名"}
+            <div className="flex items-center" style={{ gap: 6, marginTop: 4 }}>
+              <span data-testid="cfg-model-hint" style={{ color: "var(--dim)", fontSize: 12 }}>
+                {models === null
+                  ? "正在从本机引擎获取当前账号可用的模型…"
+                  : models.length
+                    ? `当前账号 ${models.length} 个模型可选`
+                    : "没取到模型列表（引擎没装或没登录），先用默认模型"}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm tr"
+                aria-label="刷新模型列表"
+                title="重新从本机引擎获取（列表会缓存 30 分钟）"
+                disabled={models === null || refreshing}
+                onClick={() => void refreshModels()}
+              >
+                <RefreshCw className={refreshing ? "spin" : ""} />
+                刷新
+              </button>
             </div>
           </div>
           <div>

@@ -358,15 +358,29 @@ describe("工作台 tab", () => {
     );
     render(<App />);
     await userEvent.click(await screen.findByRole("tab", { name: /设置/ }));
-    await waitFor(() => expect(screen.getByTestId("cfg-model-hint")).toHaveTextContent("本机 2 个可选"));
-    expect(callsOf("list_engine_models")).toEqual([{ engine: "claude" }]);
-    const input = screen.getByLabelText("模型");
-    await userEvent.type(input, "opus");
+    await waitFor(() => expect(screen.getByTestId("cfg-model-hint")).toHaveTextContent("当前账号 2 个模型可选"));
+    expect(callsOf("list_engine_models")).toEqual([{ engine: "claude", refresh: false }]);
+    const select = screen.getByTestId("cfg-model");
+    expect(select).toHaveTextContent("默认");
+    // 用项目自己的下拉组件，不是原生 datalist
+    expect(document.querySelector("datalist")).toBeNull();
+    await userEvent.click(select);
+    await userEvent.click(screen.getByRole("option", { name: /Opus/ }));
+    expect(select).toHaveTextContent("Opus");
+    // 换引擎：模型回到默认，候选换成新引擎的
     await userEvent.click(screen.getByRole("radio", { name: "Antigravity" }));
-    expect(input).toHaveValue("");
-    await waitFor(() => expect(screen.getByTestId("cfg-model-hint")).toHaveTextContent("本机 1 个可选"));
-    expect(document.querySelector("#cfg-model-list option")?.getAttribute("value")).toBe("gemini-4-carbon-low");
-    await userEvent.type(input, "gemini-4-carbon-low");
+    expect(select).toHaveTextContent(/默认|正在获取/);
+    await waitFor(() => expect(screen.getByTestId("cfg-model-hint")).toHaveTextContent("当前账号 1 个模型可选"));
+    // 平时走缓存（refresh=false），点刷新才强制重新取
+    expect(callsOf("list_engine_models")).toEqual([{ engine: "claude", refresh: false }, { engine: "agy", refresh: false }]);
+    await userEvent.click(screen.getByRole("button", { name: "刷新模型列表" }));
+    await waitFor(() => expect(callsOf("list_engine_models")).toHaveLength(3));
+    expect(callsOf("list_engine_models")[2]).toEqual({ engine: "agy", refresh: true });
+    expect(await screen.findByText("已刷新，1 个模型可选")).toBeInTheDocument();
+    await userEvent.click(select);
+    const opt = screen.getByRole("option", { name: /Gemini 4 Carbon \(Low\)/ });
+    expect(opt).toHaveTextContent("gemini-4-carbon-low");
+    await userEvent.click(opt);
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(callsOf("save_bot")).toHaveLength(1));
     expect(callsOf("save_bot")[0]).toMatchObject({ bot: { engine: "agy", model: "gemini-4-carbon-low" } });

@@ -290,6 +290,7 @@ async fn execute<F: Fn(&StepRecord)>(
         },
         extra_writable_dirs,
     };
+    let req_model = req.model.clone();
     let mut spec = engine.launch(&program, &req);
     // 直连查库（beetle --db-query）写审计时用它关联到本次运行。
     spec.env.push(("BEETLE_RUN_ID".into(), rec.id.clone()));
@@ -304,7 +305,12 @@ async fn execute<F: Fn(&StepRecord)>(
     steps.emit(
         StepKind::Launch,
         &format!("启动 {name}"),
-        &format!("{}（{}）", program.display(), rec.engine_version.as_deref().unwrap_or("版本未知")),
+        &format!(
+            "{}（{}）· 模型 {}",
+            program.display(),
+            rec.engine_version.as_deref().unwrap_or("版本未知"),
+            req_model.as_deref().unwrap_or("默认")
+        ),
     );
 
     let _ = std::fs::create_dir_all(raw_log_dir());

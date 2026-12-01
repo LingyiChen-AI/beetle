@@ -173,9 +173,46 @@ pub fn fetch_engine_models(engine: config::Engine) -> Vec<ModelOption> {
     })
 }
 
+/// 模型列表缓存时长：取一次要跑 CLI 联网（3～8 秒），30 分钟内重复打开设置页直接用缓存。
+pub const MODELS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// 进程内缓存：引擎 → (取到的时间, 列表)。
+type ModelsCache = std::sync::Mutex<std::collections::HashMap<config::Engine, (std::time::Instant, Vec<ModelOption>)>>;
+
+fn models_cache() -> &'static ModelsCache {
+    static CACHE: std::sync::OnceLock<ModelsCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// 带缓存取模型：`refresh` 为 true 或缓存过期才重新取；没取到（空列表）不缓存，下次再试。
+pub fn cached_engine_models(
+    cache: &ModelsCache,
+    engine: config::Engine,
+    refresh: bool,
+    ttl: std::time::Duration,
+    fetch: impl FnOnce(config::Engine) -> Vec<ModelOption>,
+) -> Vec<ModelOption> {
+    if !refresh
+        && let Some((at, list)) = cache.lock().ok().and_then(|c| c.get(&engine).cloned())
+        && at.elapsed() < ttl
+    {
+        return list;
+    }
+    let list = fetch(engine);
+    if let Ok(mut c) = cache.lock() {
+        if list.is_empty() {
+            c.remove(&engine);
+        } else {
+            c.insert(engine, (std::time::Instant::now(), list.clone()));
+        }
+    }
+    list
+}
+
+/// 设置页「模型」下拉的候选：30 分钟缓存，`refresh` 强制重新取（界面上的刷新按钮）。
 #[tauri::command]
-pub async fn list_engine_models(engine: config::Engine) -> Result<Vec<ModelOption>, String> {
-    blocking(move || Ok(fetch_engine_models(engine))).await
+pub async fn list_engine_models(engine: config::Engine, refresh: Option<bool>) -> Result<Vec<ModelOption>, String> {
+    blocking(move || Ok(cached_engine_models(models_cache(), engine, refresh.unwrap_or(false), MODELS_CACHE_TTL, fetch_engine_models))).await
 }
 
 /// 执行安装 / 登录。过程经 `env-install-log`，结束发 `env-install-done`；失败也是 Ok（失败原因在 done 事件里），

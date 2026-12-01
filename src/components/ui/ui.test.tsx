@@ -200,3 +200,23 @@ describe("Modal", () => {
     expect(screen.getByRole("button", { name: "关闭" })).toHaveFocus();
   });
 });
+
+describe("模型下拉选项", () => {
+  test("默认在最前；「名称 · 说明」拆开，说明带模型 ID；已保存但不在列表里的保留", async () => {
+    const { modelOptions } = await import("../tabs/ConfigTab");
+    const o = modelOptions(
+      [
+        { id: "opus", label: "Opus · Opus 5.5 · Best for everyday" },
+        { id: "gpt-6-sol", label: "GPT-6-Sol" },
+        { id: "x", label: "x" },
+      ],
+      "my-model",
+    );
+    expect(o.map((x) => x.value)).toEqual(["", "opus", "gpt-6-sol", "x", "my-model"]);
+    expect(o[1]).toMatchObject({ label: "Opus", description: "Opus 5.5 · Best for everyday · opus" });
+    expect(o[2]).toMatchObject({ label: "GPT-6-Sol", description: "gpt-6-sol" });
+    expect(o[3].description).toBeUndefined();
+    expect(modelOptions(null, null).map((x) => x.value)).toEqual([""]);
+    expect(modelOptions([{ id: "opus", label: "Opus" }], "opus")).toHaveLength(2);
+  });
+});

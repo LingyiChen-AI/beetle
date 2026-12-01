@@ -591,3 +591,33 @@ fn real_engine_models() {
         eprintln!("{e:?} {} 个 {:?}：{:?}", m.len(), t.elapsed(), m.iter().map(|o| o.id.as_str()).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn engine_models_cached_until_ttl_or_refresh() {
+    use crate::commands_ext::{ModelOption, cached_engine_models};
+    use std::cell::Cell;
+    let cache = Default::default();
+    let calls = Cell::new(0);
+    let one = |_e: Engine| {
+        calls.set(calls.get() + 1);
+        vec![ModelOption { id: "m".into(), label: "M".into() }]
+    };
+    let ttl = Duration::from_secs(60);
+    assert_eq!(cached_engine_models(&cache, Engine::Agy, false, ttl, one).len(), 1);
+    cached_engine_models(&cache, Engine::Agy, false, ttl, one);
+    assert_eq!(calls.get(), 1, "缓存期内不重新取");
+    cached_engine_models(&cache, Engine::Agy, true, ttl, one);
+    assert_eq!(calls.get(), 2, "刷新强制重新取");
+    cached_engine_models(&cache, Engine::Claude, false, ttl, one);
+    assert_eq!(calls.get(), 3, "按引擎分开缓存");
+    cached_engine_models(&cache, Engine::Agy, false, Duration::ZERO, one);
+    assert_eq!(calls.get(), 4, "过期后重新取");
+    // 没取到不缓存
+    let empty = |_e: Engine| {
+        calls.set(calls.get() + 1);
+        vec![]
+    };
+    cached_engine_models(&cache, Engine::Codex, false, ttl, empty);
+    cached_engine_models(&cache, Engine::Codex, false, ttl, empty);
+    assert_eq!(calls.get(), 6, "空列表不缓存，下次再试");
+}
