@@ -277,6 +277,7 @@ async fn execute<F: Fn(&StepRecord)>(
     rec.engine_version = tokio::task::spawn_blocking(move || locate::version(&p).ok()).await.ok().flatten();
 
     let req = AgentRequest {
+        model: bot.model.clone().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()),
         workspace: ws.dir.clone(),
         runtime_json: ws.runtime_json.clone(),
         prompt: build_prompt(ctx),

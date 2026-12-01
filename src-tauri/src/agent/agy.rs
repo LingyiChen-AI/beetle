@@ -43,6 +43,10 @@ impl AgentEngine for Agy {
             args.push("--add-dir".into());
             args.push(d.to_string_lossy().replace('\\', "/"));
         }
+        if let Some(m) = &req.model {
+            args.push("--model".into());
+            args.push(m.clone());
+        }
         if let Some(id) = &req.resume_session {
             args.push("--conversation".into());
             args.push(id.clone());
@@ -160,7 +164,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn req(resume: Option<&str>) -> AgentRequest {
-        AgentRequest {
+        AgentRequest { model: None,
             workspace: PathBuf::from("C:/ws/bot/g"),
             runtime_json: PathBuf::from("C:/ws/bot/g/beetle.runtime.json"),
             prompt: "查一下\n\"引号\"".into(),
@@ -183,7 +187,7 @@ mod tests {
         assert_eq!(v["event"], "user");
         assert_eq!(v["message"]["content"], "查一下\n\"引号\"");
 
-        let with = AgentRequest { extra_writable_dirs: vec![PathBuf::from(r"C:\cache\code")], ..req(Some("cid-1")) };
+        let with = AgentRequest { model: None, extra_writable_dirs: vec![PathBuf::from(r"C:\cache\code")], ..req(Some("cid-1")) };
         let spec = Agy.launch(Path::new("agy"), &with);
         assert_eq!(
             spec.args,
@@ -247,5 +251,15 @@ mod tests {
         assert!(matches!(&Agy.parse_line(line)[..], [AgentEvent::Step { kind: StepKind::ReadChat, .. }]));
         assert!(Agy.parse_line(b"not json").is_empty());
         assert!(Agy.parse_line(br#"{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"OK"}}"#).is_empty());
+    }
+
+    #[test]
+    fn agy_model_goes_before_prompt_flag() {
+        let spec = Agy.launch(Path::new("agy"), &AgentRequest { model: Some("gemini-4-carbon-low".into()), ..req(Some("cid-1")) });
+        let a = &spec.args;
+        let i = a.iter().position(|x| x == "--model").expect("有 --model");
+        assert_eq!(a[i + 1], "gemini-4-carbon-low");
+        assert_eq!(a.last().unwrap(), "-p=");
+        assert!(!Agy.launch(Path::new("agy"), &req(None)).args.contains(&"--model".to_string()));
     }
 }

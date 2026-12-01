@@ -66,6 +66,11 @@ impl AgentEngine for Codex {
         .iter()
         .map(|s| s.to_string())
         .collect();
+        // -m 和其他 exec 选项一样必须写在 `resume` 之前
+        if let Some(m) = &req.model {
+            args.push("-m".into());
+            args.push(m.clone());
+        }
         for d in &req.extra_writable_dirs {
             args.push("--add-dir".into());
             args.push(d.to_string_lossy().replace('\\', "/"));
@@ -179,7 +184,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn req(resume: Option<&str>) -> AgentRequest {
-        AgentRequest {
+        AgentRequest { model: None,
             workspace: PathBuf::from("C:/ws/bot/g"),
             runtime_json: PathBuf::from("C:/ws/bot/g/beetle.runtime.json"),
             prompt: "查一下".into(),
@@ -198,7 +203,7 @@ mod tests {
         assert!(!ev.iter().any(|e| matches!(e, AgentEvent::Final(_))), "{ev:?}");
         assert!(ev.iter().any(|e| matches!(e, AgentEvent::Step { kind: StepKind::Thinking, .. })));
         let dir = tempfile::tempdir().unwrap();
-        let spec = Codex.launch(Path::new("codex"), &AgentRequest { workspace: dir.path().into(), ..req(None) });
+        let spec = Codex.launch(Path::new("codex"), &AgentRequest { model: None, workspace: dir.path().into(), ..req(None) });
         let f = spec.last_message_file.clone().unwrap();
         assert_eq!(Codex.final_from_files(&spec), None, "文件不存在时没有最终答案");
         std::fs::write(&f, "OK\n").unwrap();
@@ -250,7 +255,7 @@ mod tests {
     #[test]
     fn codex_extra_writable_dirs_become_add_dir_before_resume() {
         let dirs = vec![PathBuf::from(r"C:\Users\u\code-cache"), PathBuf::from("C:/data/extra")];
-        let r = |resume| AgentRequest { extra_writable_dirs: dirs.clone(), ..req(resume) };
+        let r = |resume| AgentRequest { model: None, extra_writable_dirs: dirs.clone(), ..req(resume) };
         let adds = |a: &[String]| {
             a.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].clone()).collect::<Vec<_>>()
         };
@@ -272,5 +277,16 @@ mod tests {
         let done = br#"{"type":"item.completed","item":{"id":"i","type":"command_execution","command":"powershell.exe -Command \"python C:/x/sync_code.py --repo a\"","exit_code":0,"status":"completed"}}"#;
         assert!(matches!(&Codex.parse_line(started)[..], [AgentEvent::Step { kind: StepKind::SyncCode, .. }]));
         assert!(Codex.parse_line(done).is_empty());
+    }
+
+    #[test]
+    fn codex_model_flag_before_resume() {
+        let spec = Codex.launch(Path::new("codex"), &AgentRequest { model: Some("gpt-5-codex".into()), ..req(Some("t-1")) });
+        let a = &spec.args;
+        let m = a.iter().position(|x| x == "-m").expect("有 -m");
+        assert_eq!(a[m + 1], "gpt-5-codex");
+        let r = a.iter().position(|x| x == "resume").expect("有 resume");
+        assert!(m < r, "-m 必须在 resume 之前：{a:?}");
+        assert!(!Codex.launch(Path::new("codex"), &req(None)).args.contains(&"-m".to_string()));
     }
 }

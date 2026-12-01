@@ -530,3 +530,64 @@ fn real_agy_probe() {
     let it = items::check("agy", &p);
     eprintln!("check {:?} {} {:?}", it.status, it.detail, t.elapsed());
 }
+
+
+#[test]
+fn agy_models_parsed_from_cli_output() {
+    use crate::commands_ext::parse_agy_models;
+    let m = parse_agy_models("Fetching available models...
+gemini-4-neon-high	Gemini 4 Neon (High)
+gemini-4-carbon-low	Gemini 4 Carbon (Low)
+");
+    assert_eq!(m.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["gemini-4-neon-high", "gemini-4-carbon-low"]);
+    assert_eq!(m[1].label, "Gemini 4 Carbon (Low)");
+    assert!(parse_agy_models("not logged in").is_empty());
+}
+
+#[test]
+fn codex_models_skip_hidden() {
+    use crate::commands_ext::parse_codex_models;
+    let json = r#"{"models":[
+        {"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list"},
+        {"slug":"gpt-reserve","display_name":"GPT-Reserve","visibility":"hide"},
+        {"slug":"gpt-6-sol","display_name":"GPT-6-Sol"},
+        {"display_name":"没有 slug"}
+    ]}"#;
+    let m = parse_codex_models(json);
+    assert_eq!(m.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["gpt-6.2-sol", "gpt-6-sol"]);
+    assert_eq!(m[0].label, "GPT-6.2-Sol");
+    assert!(parse_codex_models("不是 JSON").is_empty());
+    assert!(parse_codex_models("{}").is_empty());
+}
+
+#[test]
+fn claude_models_from_initialize_response() {
+    use crate::commands_ext::parse_claude_models;
+    let stream = concat!(
+        r#"{"type":"system","subtype":"hook_started"}"#, "
+",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"beetle_models","response":{"models":["#,
+        r#"{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5"},"#,
+        r#"{"value":"opus","displayName":"Opus","description":"Opus 5.5 · Best for everyday, complex tasks"},"#,
+        r#"{"value":"claude-fable-5-2[1m]","displayName":"Fable","description":""},"#,
+        r#"{"value":"gpt-6-sol","displayName":"Codex gpt-6-sol","description":"ChatGPT subscription"}"#,
+        r#"]}}}"#, "
+"
+    );
+    let m = parse_claude_models(stream);
+    assert_eq!(m.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["opus", "claude-fable-5-2[1m]", "gpt-6-sol"], "default 等于不指定，跳过");
+    assert_eq!(m[0].label, "Opus · Opus 5.5 · Best for everyday, complex tasks");
+    assert_eq!(m[1].label, "Fable");
+    assert!(parse_claude_models("{\"type\":\"result\"}").is_empty());
+}
+
+/// 手动诊断：实时拉取三个引擎的模型。`cargo test --lib real_engine_models -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_engine_models() {
+    for e in [Engine::Claude, Engine::Codex, Engine::Agy] {
+        let t = std::time::Instant::now();
+        let m = crate::commands_ext::fetch_engine_models(e);
+        eprintln!("{e:?} {} 个 {:?}：{:?}", m.len(), t.elapsed(), m.iter().map(|o| o.id.as_str()).collect::<Vec<_>>());
+    }
+}

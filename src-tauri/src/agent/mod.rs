@@ -39,6 +39,8 @@ pub struct AgentRequest {
     /// 除工作目录外 Agent 还要写的目录（代码缓存等）。只有 Codex 用（`--add-dir`）；
     /// Claude 侧由 settings.json 的 additionalDirectories 处理，忽略此字段。
     pub extra_writable_dirs: Vec<PathBuf>,
+    /// 指定模型；None = 引擎默认。
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -212,7 +214,7 @@ mod tests {
 
     #[test]
     fn proxy_only_in_child_env() {
-        let mut req = AgentRequest {
+        let mut req = AgentRequest { model: None,
             workspace: "C:/ws".into(),
             runtime_json: "C:/ws/beetle.runtime.json".into(),
             prompt: "hi".into(),

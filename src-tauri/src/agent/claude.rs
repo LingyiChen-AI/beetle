@@ -35,6 +35,10 @@ impl AgentEngine for Claude {
         .iter()
         .map(|s| s.to_string())
         .collect();
+        if let Some(m) = &req.model {
+            args.push("--model".into());
+            args.push(m.clone());
+        }
         if let Some(id) = &req.resume_session {
             args.push("--resume".into());
             args.push(id.clone());
@@ -161,7 +165,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn req(resume: Option<&str>) -> AgentRequest {
-        AgentRequest {
+        AgentRequest { model: None,
             workspace: PathBuf::from("C:/ws/bot/g"),
             runtime_json: PathBuf::from("C:/ws/bot/g/beetle.runtime.json"),
             prompt: "查一下".into(),
@@ -231,11 +235,19 @@ mod tests {
         assert_eq!(spec.last_message_file, None);
         assert_eq!(spec.program, PathBuf::from("claude"));
 
-        let with_dirs = AgentRequest { extra_writable_dirs: vec![PathBuf::from("C:/x")], ..req(None) };
+        let with_dirs = AgentRequest { model: None, extra_writable_dirs: vec![PathBuf::from("C:/x")], ..req(None) };
         assert_eq!(Claude.launch(Path::new("claude"), &with_dirs).args, spec.args, "Claude 忽略 extra_writable_dirs");
 
         let spec = Claude.launch(Path::new("claude"), &req(Some("sid-1")));
         assert_eq!(&spec.args[spec.args.len() - 2..], ["--resume", "sid-1"]);
         assert_eq!(spec.args.len(), 8);
+    }
+
+    #[test]
+    fn claude_model_flag() {
+        let spec = Claude.launch(Path::new("claude"), &AgentRequest { model: Some("opus".into()), ..req(Some("sid-1")) });
+        let i = spec.args.iter().position(|x| x == "--model").expect("有 --model");
+        assert_eq!(spec.args[i + 1], "opus");
+        assert_eq!(&spec.args[spec.args.len() - 2..], ["--resume", "sid-1"]);
     }
 }

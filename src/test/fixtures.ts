@@ -89,6 +89,7 @@ export function baseHandlers(extra: Record<string, unknown> = {}): Record<string
     catalog_list: [],
     env_check: [],
     env_requirements: requirements(),
+    list_engine_models: [],
     get_appearance: { mode: "dark", accent: "vermilion" },
     set_appearance: undefined,
     bot_stats: { today_runs: 0, today_replied: 0, success_rate: 0, avg_duration_ms: 0 },

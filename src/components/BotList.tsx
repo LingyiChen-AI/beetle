@@ -1,6 +1,6 @@
 // 240px 机器人列表。
 import { MessageCircleQuestion, Plus, TriangleAlert } from "lucide-react";
-import type { Bot, BotView } from "../api";
+import { engineLabel, type Bot, type BotView } from "../api";
 import BrandLogo from "./BrandLogo";
 import { BOT_META, type BotKind } from "./common";
 
@@ -19,7 +19,7 @@ export const avatarOf = (index: number, bot?: Bot) =>
 /** `size` 是图标尺寸，头像框是它的两倍（列表 17 → 34px，工作台 23 → 46px）；品牌图标直接铺满头像框。 */
 export const BotIcon = ({ bot, size }: { bot: Bot; size: number }) =>
   usesBrandLogo(bot) ? <BrandLogo size={size * 2} /> : <MessageCircleQuestion style={{ width: size, height: size }} />;
-export const engineText = (e: Bot["engine"]) => (e === "claude" ? "Claude Code" : "Codex");
+export const engineText = (e: Bot["engine"]) => engineLabel(e);
 
 export default function BotList({
   views,

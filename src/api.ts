@@ -31,6 +31,10 @@ function listen<T>(event: string, cb: (e: { payload: T }) => void): Promise<Unli
 }
 
 export type Engine = "claude" | "codex" | "agy";
+
+/** 引擎的显示名称（界面各处统一用它，别再写「不是 claude 就是 codex」）。 */
+export const ENGINE_LABEL: Record<Engine, string> = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
+export const engineLabel = (e: Engine | string): string => ENGINE_LABEL[e as Engine] ?? e;
 export type Trigger = "owner" | "all";
 /** 触发方式：mention = @ 机器人；pr_link = 群里发 Gitee / GitHub PR 链接自动触发（不用 @）；both = 两者都可。 */
 export type TriggerMode = "mention" | "pr_link" | "both";
@@ -67,6 +71,8 @@ export interface Bot {
   groups: Group[];
   /** 后端总会返回；旧配置没有这个字段时按 mention（@ 触发）。 */
   trigger_mode?: TriggerMode;
+  /** 指定模型（传给引擎的 --model / -m）；空 = 引擎默认模型。 */
+  model?: string | null;
 }
 
 export type BotState =
@@ -423,6 +429,13 @@ export interface EnvRequirements {
   bots: Record<string, string[]>;
 }
 export const envRequirements = () => invoke<EnvRequirements>("env_requirements");
+/** 模型下拉候选：`id` 传给引擎，`label` 用于显示。 */
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+/** 实时取引擎当前账号可用的模型（各跑一次 CLI，3～8 秒）；取不到返回空列表。 */
+export const listEngineModels = (engine: Engine) => invoke<ModelOption[]>("list_engine_models", { engine });
 export const envFix = (id: string) => invoke<void>("env_fix", { id });
 
 export interface RawLog {

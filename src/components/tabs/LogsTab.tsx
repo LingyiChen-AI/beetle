@@ -27,6 +27,7 @@ import {
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   cancelRun,
+  engineLabel,
   errText,
   getRawLog,
   getRun,
@@ -86,7 +87,7 @@ function useNow(active: boolean): number {
   return now;
 }
 
-const engineName = (e: RunRecord["engine"]) => (e === "claude" ? "Claude Code" : "Codex");
+const engineName = (e: RunRecord["engine"]) => engineLabel(e);
 
 /** 运行耗时：已结束 = 结束 - 开始；进行中 = 现在 - 开始。 */
 const durationOf = (r: RunRecord, now: number) => (r.finished_at ?? now) - r.started_at;

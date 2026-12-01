@@ -18,7 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { errText, statsOverview, type BotView, type StatsOverview, type StatsRange, type StatsTotals } from "../../api";
+import { engineLabel, errText, statsOverview, type BotView, type StatsOverview, type StatsRange, type StatsTotals } from "../../api";
 import { fmtDur } from "../../format";
 import { PageHead } from "../common";
 import EChart from "../stats/EChart";
@@ -289,7 +289,7 @@ export default function StatsPage({ views }: { views: BotView[] }) {
   const botOptions: SelectOption[] = useMemo(
     () => [
       { value: "", label: "全部机器人", icon: BarChart3 },
-      ...views.map((v) => ({ value: v.bot.id, label: v.bot.name, description: v.bot.engine === "claude" ? "Claude Code" : "Codex", icon: Bot })),
+      ...views.map((v) => ({ value: v.bot.id, label: v.bot.name, description: engineLabel(v.bot.engine), icon: Bot })),
     ],
     [views],
   );

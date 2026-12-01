@@ -1,8 +1,8 @@
-// 机器人设置：名称、引擎、超时、并发、App ID / Secret、禁止清单追加、删除。
+// 机器人设置：名称、引擎、模型、超时、并发、App ID / Secret、禁止清单追加、删除。
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Eye, EyeOff, Lock, Save, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { deleteBot, errText, saveBot, startBot, stopBot, type Bot, type BotView, type TriggerMode } from "../../api";
+import { deleteBot, errText, listEngineModels, saveBot, startBot, stopBot, type Bot, type BotView, type ModelOption, type TriggerMode } from "../../api";
 import { useToast } from "../common";
 import { NumberInput, Segmented } from "../ui";
 
@@ -40,6 +40,19 @@ export default function ConfigTab({
 
   const set = <K extends keyof Bot>(k: K, v: Bot[K]) => setForm((f) => ({ ...f, [k]: v }));
 
+  // 模型候选：按当前选的引擎实时取（跑一次 CLI，几秒）
+  const [models, setModels] = useState<ModelOption[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setModels(null);
+    listEngineModels(form.engine)
+      .then((m) => alive && setModels(m))
+      .catch(() => alive && setModels([]));
+    return () => {
+      alive = false;
+    };
+  }, [form.engine]);
+
   const appIdChanged = form.app_id.trim() !== view.bot.app_id;
 
   const save = async () => {
@@ -62,6 +75,7 @@ export default function ConfigTab({
           ...latest,
           name: form.name,
           engine: form.engine,
+          model: form.model?.trim() || null,
           timeout_minutes: form.timeout_minutes,
           concurrency: form.concurrency,
           app_id: form.app_id,
@@ -130,13 +144,40 @@ export default function ConfigTab({
               ariaLabel="引擎"
               size="md"
               value={form.engine}
-              onChange={(v) => set("engine", v)}
+              onChange={(v) => setForm((f) => ({ ...f, engine: v, model: v === f.engine ? f.model : null }))}
               options={[
                 { value: "claude", label: "Claude Code" },
                 { value: "codex", label: "Codex" },
                 { value: "agy", label: "Antigravity" },
               ]}
             />
+          </div>
+          <div>
+            <label className="lbl" htmlFor="cfg-model">
+              模型
+            </label>
+            <input
+              id="cfg-model"
+              className="inp"
+              list="cfg-model-list"
+              placeholder="留空用引擎默认模型"
+              value={form.model ?? ""}
+              onChange={(e) => set("model", e.target.value)}
+            />
+            <datalist id="cfg-model-list">
+              {(models ?? []).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </datalist>
+            <div data-testid="cfg-model-hint" style={{ color: "var(--dim)", fontSize: 12, marginTop: 4 }}>
+              {models === null
+                ? "正在获取可用模型…"
+                : models.length
+                  ? `本机 ${models.length} 个可选（点输入框选），也可以手填`
+                  : "没取到模型列表（引擎没装或没登录），可以手填模型名"}
+            </div>
           </div>
           <div>
             <span className="lbl">触发方式</span>

@@ -888,6 +888,14 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       return delay(undefined, 0);
     case "env_check":
       return delay(structuredClone(env));
+    case "list_engine_models": {
+      const all: Record<string, { id: string; label: string }[]> = {
+        claude: [{ id: "opus", label: "Opus · Opus 5.5" }, { id: "sonnet", label: "Sonnet · Sonnet 5.5" }],
+        codex: [{ id: "gpt-6-sol", label: "GPT-6-Sol" }],
+        agy: [{ id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" }],
+      };
+      return delay(all[String(a.engine)] ?? []);
+    }
     case "env_requirements": {
       // 与后端 envcheck::requirements 同一规则（基础项 + 所选引擎 + 启用技能的 requires）
       const base = ["node", "python", "git", "lark_cli", "lark_login", "net_feishu"];

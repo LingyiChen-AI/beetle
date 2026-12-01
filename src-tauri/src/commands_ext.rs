@@ -53,6 +53,131 @@ pub async fn env_requirements() -> Result<envcheck::EnvRequirements, String> {
     blocking(|| Ok(envcheck::requirements(&config::load()?, &crate::skills::list_all()))).await
 }
 
+/// 设置里「模型」下拉的候选项。`id` 原样传给引擎的 `--model` / `-m`，`label` 只用于显示。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+}
+
+/// 取模型列表的单次超时（三个 CLI 实测 3～8 秒，都要联网）。
+const MODELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `agy models` 的输出：每行「id<Tab>名称」，其余行（如 `Fetching available models...`）跳过。
+pub fn parse_agy_models(out: &str) -> Vec<ModelOption> {
+    out.lines()
+        .filter_map(|l| {
+            let (id, label) = l.split_once('\t')?;
+            let (id, label) = (id.trim(), label.trim());
+            (!id.is_empty()).then(|| ModelOption { id: id.into(), label: if label.is_empty() { id } else { label }.into() })
+        })
+        .collect()
+}
+
+/// `codex debug models` 的输出（模型目录 JSON）：取 `visibility` 为 `list` 的，即 Codex 里 `/model` 能选到的那些。
+pub fn parse_codex_models(json: &str) -> Vec<ModelOption> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json.trim()) else { return vec![] };
+    v["models"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|m| m["visibility"].as_str().is_none_or(|s| s == "list"))
+                .filter_map(|m| {
+                    let id = m["slug"].as_str()?.trim();
+                    let label = m["display_name"].as_str().unwrap_or(id).trim();
+                    (!id.is_empty()).then(|| ModelOption { id: id.into(), label: label.into() })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Claude Code 对 `initialize` 控制请求的回复（stream-json）里的 `models`：
+/// `value` 是 `--model` 的取值，`displayName` / `description` 拼成显示名。`default` 等于不指定，跳过。
+pub fn parse_claude_models(stream: &str) -> Vec<ModelOption> {
+    for line in stream.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v["type"] != "control_response" {
+            continue;
+        }
+        let r = &v["response"];
+        let models = r["response"]["models"].as_array().or_else(|| r["models"].as_array());
+        return models
+            .map(|a| {
+                a.iter()
+                    .filter_map(|m| {
+                        let id = m["value"].as_str()?.trim();
+                        if id.is_empty() || id == "default" {
+                            return None;
+                        }
+                        let name = m["displayName"].as_str().unwrap_or(id).trim();
+                        let label = match m["description"].as_str().map(str::trim).filter(|d| !d.is_empty()) {
+                            Some(d) => format!("{name} · {d}"),
+                            None => name.to_string(),
+                        };
+                        Some(ModelOption { id: id.into(), label })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    vec![]
+}
+
+/// 运行一次 CLI（隐藏窗口、限时），可选写入 stdin，返回 stdout。agy 带上关闭自动更新和代理。
+fn run_cli(program: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::platform::locate::quiet_env(&mut cmd, program);
+    if crate::platform::locate::is_agy(program)
+        && let Some(px) = crate::platform::sysproxy::agy_proxy(config::load().ok().and_then(|c| c.proxy))
+    {
+        cmd.env("HTTPS_PROXY", &px).env("HTTP_PROXY", &px).env("NO_PROXY", "localhost,127.0.0.1,::1");
+    }
+    let mut child = crate::platform::proc::spawn_hidden(&mut cmd).map_err(|e| format!("无法运行 {}：{e}", program.display()))?;
+    if let (Some(text), Some(mut w)) = (stdin, child.stdin.take()) {
+        let _ = w.write_all(text.as_bytes());
+        // w 在这里 drop：关闭 stdin，CLI 读到 EOF 后回完控制请求就退出
+    }
+    let out = crate::platform::proc::wait_output_timeout(child, MODELS_TIMEOUT)?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// 实时取各引擎当前账号可用的模型：
+/// - Claude Code：stream-json 发 `initialize` 控制请求，回复里有模型列表（Agent SDK 的 supportedModels 同源）；
+/// - Codex：`codex debug models`；
+/// - agy：`agy models`。
+///
+/// 取不到（没装、没登录、超时）返回空列表，界面上仍可手填。
+pub fn fetch_engine_models(engine: config::Engine) -> Vec<ModelOption> {
+    let name = runner::program_name(engine);
+    let Some(program) = runner::find_engine(engine) else { return vec![] };
+    let got = match engine {
+        config::Engine::Claude => run_cli(
+            &program,
+            &["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+            Some("{\"type\":\"control_request\",\"request_id\":\"beetle_models\",\"request\":{\"subtype\":\"initialize\"}}\n"),
+        )
+        .map(|s| parse_claude_models(&s)),
+        config::Engine::Codex => run_cli(&program, &["debug", "models"], None).map(|s| parse_codex_models(&s)),
+        config::Engine::Agy => run_cli(&program, &["models"], None).map(|s| parse_agy_models(&s)),
+    };
+    got.unwrap_or_else(|e| {
+        eprintln!("beetle: 取 {name} 模型列表失败：{e}");
+        vec![]
+    })
+}
+
+#[tauri::command]
+pub async fn list_engine_models(engine: config::Engine) -> Result<Vec<ModelOption>, String> {
+    blocking(move || Ok(fetch_engine_models(engine))).await
+}
+
 /// 执行安装 / 登录。过程经 `env-install-log`，结束发 `env-install-done`；失败也是 Ok（失败原因在 done 事件里），
 /// 只有传入未知检查项 id 才返回 Err。
 #[tauri::command]

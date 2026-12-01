@@ -113,6 +113,7 @@ pub fn run() {
             commands::set_autostart,
             commands_ext::env_check,
             commands_ext::env_requirements,
+            commands_ext::list_engine_models,
             commands_ext::get_runtime_settings,
             commands_ext::set_runtime_settings,
             commands_ext::env_fix,

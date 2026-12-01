@@ -3,7 +3,7 @@
 // 同一含义的颜色全页固定：成功 = success、失败 = danger、超时 = warning；Claude = 主题色、Codex = info、Antigravity = 紫色（series[3]）。
 import { useEffect, useState } from "react";
 import { fmtDur } from "../../format";
-import type { StatsBotRow, StatsDay, StatsNamedCount } from "../../api";
+import { engineLabel, type StatsBotRow, type StatsDay, type StatsNamedCount } from "../../api";
 import type { ChartOption } from "./EChart";
 
 export interface ChartColors {
@@ -67,7 +67,6 @@ export function useChartColors(): ChartColors {
   return colors;
 }
 
-export const ENGINE_LABEL: Record<string, string> = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
 export const engineColor = (c: ChartColors, engine: string) =>
   engine === "claude" ? c.accent : engine === "codex" ? c.info : engine === "agy" ? c.series[3] : c.dim;
 
@@ -260,7 +259,7 @@ export function engineOption(c: ChartColors, rows: { engine: string; runs: numbe
         label: { show: true, position: "center", formatter: () => `${total}\n次运行`, color: c.fg, fontSize: 18, fontWeight: 700, lineHeight: 24 },
         labelLine: { show: false },
         emphasis: { scale: true, scaleSize: 4, label: { show: true } },
-        data: rows.map((r) => ({ name: ENGINE_LABEL[r.engine] ?? r.engine, value: r.runs, itemStyle: { color: engineColor(c, r.engine) } })),
+        data: rows.map((r) => ({ name: engineLabel(r.engine), value: r.runs, itemStyle: { color: engineColor(c, r.engine) } })),
       },
     ],
   };

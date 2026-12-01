@@ -348,6 +348,30 @@ describe("工作台 tab", () => {
     expect(await screen.findByText("机器人已重启，新配置已生效")).toBeInTheDocument();
   });
 
+  test("设置：模型候选按引擎实时取；换引擎清空模型；保存带上模型", async () => {
+    setHandlers(
+      baseHandlers({
+        list_engine_models: (a: Record<string, unknown>) =>
+          a.engine === "agy" ? [{ id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)" }] : [{ id: "opus", label: "Opus" }, { id: "sonnet", label: "Sonnet" }],
+        save_bot: (a: Record<string, unknown>) => a.bot,
+      }),
+    );
+    render(<App />);
+    await userEvent.click(await screen.findByRole("tab", { name: /设置/ }));
+    await waitFor(() => expect(screen.getByTestId("cfg-model-hint")).toHaveTextContent("本机 2 个可选"));
+    expect(callsOf("list_engine_models")).toEqual([{ engine: "claude" }]);
+    const input = screen.getByLabelText("模型");
+    await userEvent.type(input, "opus");
+    await userEvent.click(screen.getByRole("radio", { name: "Antigravity" }));
+    expect(input).toHaveValue("");
+    await waitFor(() => expect(screen.getByTestId("cfg-model-hint")).toHaveTextContent("本机 1 个可选"));
+    expect(document.querySelector("#cfg-model-list option")?.getAttribute("value")).toBe("gemini-4-carbon-low");
+    await userEvent.type(input, "gemini-4-carbon-low");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(callsOf("save_bot")).toHaveLength(1));
+    expect(callsOf("save_bot")[0]).toMatchObject({ bot: { engine: "agy", model: "gemini-4-carbon-low" } });
+  });
+
   test("设置：删除机器人需确认", async () => {
     setHandlers(baseHandlers({ delete_bot: undefined }));
     vi.spyOn(window, "confirm").mockReturnValue(true);

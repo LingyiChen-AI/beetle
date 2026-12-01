@@ -99,6 +99,9 @@ pub struct Bot {
     /// 触发方式；旧配置没有这个字段 = 只认 @。
     #[serde(default)]
     pub trigger_mode: TriggerMode,
+    /// 指定模型（传给引擎的 `--model` / `-m`）；空 = 用引擎自己的默认模型。旧配置没有这个字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// 新机器人的默认技能列表。
@@ -125,6 +128,7 @@ impl Bot {
             auto_onboard: true,
             groups: Vec::new(),
             trigger_mode: TriggerMode::Mention,
+            model: None,
         }
     }
 
