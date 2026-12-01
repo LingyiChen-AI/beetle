@@ -12,6 +12,12 @@
 //! 所以禁止清单不用它，改由钩子调 `beetle.exe --agy-guard` 判定（见 `crate::agy_guard`）。
 //! 钩子对其余调用返回 `allow`，这样非交互模式下不需要 `--dangerously-skip-permissions` 也能跑命令。
 //!
+//! 终端沙箱（2026-12-01 实测，agy 1.5.20）：命令默认在 agy 的终端沙箱里跑，写工作目录外（如代码缓存）会
+//! `Permission denied`；`--add-dir` 只放开文件工具，不放开终端沙箱，`enableTerminalSandbox:false` 在非交互模式下也无效。
+//! 沙箱里失败后 agy 会申请「在沙箱外运行」，这个申请钩子批不了（agy 规定钩子的 allow 不能绕过离开沙箱的确认），
+//! 非交互模式又没人点确认，于是被自动拒绝、整次运行没有结果。所以启动时用 `--settings` 加允许规则
+//! `command(*)`：沙箱外运行由规则批准；禁止清单仍由钩子先判（实测加了这条规则后 `git push` 照样被钩子拒绝）。
+//!
 //! 事件流（见 tests/fixtures/agent/agy-*.jsonl）：
 //! - `{"event":"init","conversation_id":...}`：会话 id，续聊用。
 //! - `{"event":"step_update","step_update":{...}}`：`step_type` 为 `user_input` / `agent_response` / `tool`；
@@ -29,6 +35,9 @@ use std::path::Path;
 
 pub struct Agy;
 
+/// 本次会话的设置（不落盘）：允许命令在沙箱外运行，见模块说明「终端沙箱」。禁止清单由钩子先判。
+pub const UNSANDBOXED_ALLOW: &str = r#"{"permissions":{"allow":["command(*)"]}}"#;
+
 impl AgentEngine for Agy {
     fn engine(&self) -> Engine {
         Engine::Agy
@@ -39,6 +48,8 @@ impl AgentEngine for Agy {
             .iter()
             .map(|s| s.to_string())
             .collect();
+        args.push("--settings".into());
+        args.push(UNSANDBOXED_ALLOW.into());
         for d in &req.extra_writable_dirs {
             args.push("--add-dir".into());
             args.push(d.to_string_lossy().replace('\\', "/"));
@@ -177,7 +188,12 @@ mod tests {
     #[test]
     fn agy_launch_args_exact() {
         let spec = Agy.launch(Path::new("agy"), &req(None));
-        assert_eq!(spec.args, ["--input-format", "stream-json", "--output-format", "stream-json", "-p="]);
+        assert_eq!(
+            spec.args,
+            ["--input-format", "stream-json", "--output-format", "stream-json", "--settings", UNSANDBOXED_ALLOW, "-p="]
+        );
+        let s: Value = serde_json::from_str(UNSANDBOXED_ALLOW).unwrap();
+        assert_eq!(s["permissions"]["allow"][0], "command(*)", "允许命令在沙箱外运行（禁止清单由钩子先判）");
         assert_eq!(spec.cwd, PathBuf::from("C:/ws/bot/g"));
         assert_eq!(spec.last_message_file, None);
         assert!(spec.env.contains(&("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into())), "机器人运行时不让 agy 自动更新");
@@ -192,7 +208,7 @@ mod tests {
         assert_eq!(
             spec.args,
             [
-                "--input-format", "stream-json", "--output-format", "stream-json",
+                "--input-format", "stream-json", "--output-format", "stream-json", "--settings", UNSANDBOXED_ALLOW,
                 "--add-dir", "C:/cache/code", "--conversation", "cid-1", "-p="
             ]
         );
