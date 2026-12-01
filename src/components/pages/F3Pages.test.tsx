@@ -491,7 +491,7 @@ describe("环境页", () => {
     envItem({ id: "net_feishu", label: "网络 · open.feishu.cn", group: "network", status: "ok", version: "38 ms" }),
   ];
 
-  test("按分组显示；单项修复显示实时输出，结束后重新检查", async () => {
+  test("按分组显示，没有操作列；修复时显示实时输出，结束后重新检查", async () => {
     const recheck = vi.fn();
     setHandlers({ env_fix: undefined });
     render(<EnvPage env={env()} checking={false} onRecheck={recheck} />);
@@ -499,9 +499,12 @@ describe("环境页", () => {
     expect(screen.getByText("飞书与技能")).toBeInTheDocument();
     expect(screen.getByText("网络")).toBeInTheDocument();
     expect(screen.getByTestId("env-summary")).toHaveTextContent("2 项异常");
+    expect(screen.queryByRole("columnheader", { name: "操作" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "一键安装（winget）" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "扫码登录" })).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "一键安装（winget）" }));
-    expect(callsOf("env_fix")).toEqual([{ id: "python" }]);
+    await userEvent.click(screen.getByRole("button", { name: "一键修复全部" }));
+    await waitFor(() => expect(callsOf("env_fix")).toEqual([{ id: "python" }]));
     emitEvent("env-install-log", { id: "python", line: "正在下载 Python 3.12" });
     emitEvent("env-install-log", { id: "python", line: "安装完成" });
     expect(screen.getByTestId("env-log-python")).toHaveTextContent("正在下载 Python 3.12");
@@ -509,8 +512,10 @@ describe("环境页", () => {
     expect(recheck).not.toHaveBeenCalled();
 
     emitEvent("env-install-done", { id: "python", ok: true, message: "已安装 3.12.7" });
+    await waitFor(() => expect(screen.getByTestId("env-result-python")).toHaveTextContent("已安装 3.12.7"));
+    await waitFor(() => expect(callsOf("env_fix")).toEqual([{ id: "python" }, { id: "lark_login" }]));
+    emitEvent("env-install-done", { id: "lark_login", ok: true, message: "已登录" });
     await waitFor(() => expect(recheck).toHaveBeenCalled());
-    expect(screen.getByTestId("env-result-python")).toHaveTextContent("已安装 3.12.7");
   });
 
   test("一键修复全部按顺序：上一项 done 后才修下一项", async () => {

@@ -500,3 +500,33 @@ fn meegle_required_only_when_a_bot_project_creates_work_items() {
     assert!(!needs_meegle(&bot, &cfg));
     assert!(!required_ids_for(&bot, &[], &cfg).contains(&"meegle_cli"));
 }
+
+/// agy 要读版本再联网查登录，单项超时放宽到 3 倍；其他项不变。
+#[test]
+fn agy_item_gets_longer_timeout() {
+    let base = std::time::Duration::from_secs(10);
+    assert_eq!(item_timeout("agy", base), std::time::Duration::from_secs(30));
+    for id in ["claude", "codex", "node", "lark_login"] {
+        assert_eq!(item_timeout(id, base), base, "{id}");
+    }
+}
+
+/// 手动诊断用：真实环境跑一次 agy 检查项并打印耗时。`cargo test --lib real_agy_probe -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_agy_probe() {
+    let p = SystemProbe;
+    let t = std::time::Instant::now();
+    let found = p.find("agy");
+    eprintln!("find {:?} {:?}", found, t.elapsed());
+    if let Some(path) = &found {
+        let t = std::time::Instant::now();
+        eprintln!("version {:?} {:?}", p.version(path), t.elapsed());
+        let t = std::time::Instant::now();
+        let r = p.run(path, &["models"]);
+        eprintln!("models {:?} {:?}", r.as_ref().map(|(c, o)| (*c, o.len())), t.elapsed());
+    }
+    let t = std::time::Instant::now();
+    let it = items::check("agy", &p);
+    eprintln!("check {:?} {} {:?}", it.status, it.detail, t.elapsed());
+}

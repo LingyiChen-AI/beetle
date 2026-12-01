@@ -281,7 +281,12 @@ async fn execute<F: Fn(&StepRecord)>(
         runtime_json: ws.runtime_json.clone(),
         prompt: build_prompt(ctx),
         resume_session: resume,
-        proxy: cfg.proxy.clone(),
+        // agy 不认 Windows 系统代理，设置里没填代理时退回环境变量 / 系统代理，否则连不上服务会一直卡住
+        proxy: if bot.engine == crate::store::config::Engine::Agy {
+            crate::platform::sysproxy::agy_proxy(cfg.proxy.clone())
+        } else {
+            cfg.proxy.clone()
+        },
         extra_writable_dirs,
     };
     let mut spec = engine.launch(&program, &req);

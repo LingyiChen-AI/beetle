@@ -79,11 +79,28 @@ pub fn find(name: &str) -> Option<PathBuf> {
     find_in(OsStr::new(name), &search_dirs())
 }
 
+/// agy 每次启动都会检查自动更新（距上次检查超过 15 分钟就联网），慢的时候超过 10 秒，环境检查和机器人运行都会被拖住。
+/// 由客户端拉起的 agy 一律关掉自动更新（用户自己交互使用时照常更新）。
+pub const AGY_NO_UPDATE_ENV: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
+
+/// 程序是不是 agy（按文件名，不看目录和扩展名）。
+pub fn is_agy(program: &Path) -> bool {
+    program.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("agy"))
+}
+
+/// 给要拉起的命令补上客户端约定的环境变量（目前只有 agy 的关闭自动更新）。
+pub fn quiet_env(cmd: &mut std::process::Command, program: &Path) {
+    if is_agy(program) {
+        cmd.env(AGY_NO_UPDATE_ENV.0, AGY_NO_UPDATE_ENV.1);
+    }
+}
+
 /// 运行 `program --version`（隐藏窗口，10 秒超时），返回输出的第一行。
 pub fn version(program: &Path) -> Result<String, String> {
     use std::process::{Command, Stdio};
     use std::time::Duration;
     let mut cmd = Command::new(program);
+    quiet_env(&mut cmd, program);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -163,6 +180,14 @@ mod tests {
         assert!(cargo.is_absolute());
         let v = version(&cargo).unwrap();
         assert!(v.starts_with("cargo "), "{v}");
+    }
+
+    #[test]
+    fn is_agy_matches_file_stem_only() {
+        assert!(is_agy(Path::new(r"C:\Users\a\AppData\Local\agy\bin\agy.exe")));
+        assert!(is_agy(Path::new("/usr/local/bin/AGY")));
+        assert!(!is_agy(Path::new(r"C:\agy\bin\claude.exe")));
+        assert!(!is_agy(Path::new("agyx")));
     }
 
     #[test]

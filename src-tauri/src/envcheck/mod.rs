@@ -36,6 +36,11 @@ pub const ALL_IDS: [&str; 14] = [
 /// 单项检查的超时。
 pub const ITEM_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// 某一项实际允许的时长：agy 要先读版本、再用 `agy models` 联网判断登录（各自最多 `ITEM_TIMEOUT`），给 3 倍。
+pub fn item_timeout(id: &str, base: Duration) -> Duration {
+    if id == "agy" { base * 3 } else { base }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
@@ -169,6 +174,13 @@ impl Probe for SystemProbe {
         use std::process::{Command, Stdio};
         let mut cmd = Command::new(program);
         cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        locate::quiet_env(&mut cmd, program);
+        // agy 只认代理环境变量（不读系统代理），`agy models` 要联网：和机器人运行时用同一个代理
+        if locate::is_agy(program)
+            && let Some(px) = crate::platform::sysproxy::agy_proxy(self.proxy())
+        {
+            cmd.env("HTTPS_PROXY", &px).env("HTTP_PROXY", &px).env("NO_PROXY", "localhost,127.0.0.1,::1");
+        }
         let child = proc::spawn_hidden(&mut cmd).map_err(|e| format!("无法运行 {}：{e}", program.display()))?;
         let out = proc::wait_output_timeout(child, ITEM_TIMEOUT)?;
         Ok((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned()))
@@ -209,10 +221,11 @@ pub fn check_ids(probe: &Arc<dyn Probe>, ids: &[&str], timeout: Duration) -> Vec
     ids.iter()
         .zip(receivers)
         .map(|(id, rx)| {
-            rx.recv_timeout(timeout).unwrap_or_else(|_| {
+            let limit = item_timeout(id, timeout);
+            rx.recv_timeout(limit).unwrap_or_else(|_| {
                 let mut it = items::base(id);
                 it.status = Status::Error;
-                it.detail = format!("检查超过 {} 秒未完成", timeout.as_secs());
+                it.detail = format!("检查超过 {} 秒未完成", limit.as_secs());
                 it
             })
         })

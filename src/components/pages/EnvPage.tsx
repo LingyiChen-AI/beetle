@@ -1,4 +1,4 @@
-// 环境检查页：分组清单（运行环境 / 飞书与技能 / 网络），每项状态、版本、说明、操作；全部检查、一键修复全部；安装时展开实时输出。
+// 环境检查页：分组清单（运行环境 / 飞书与技能 / 网络），每项状态、版本、说明；全部检查、一键修复全部；安装时展开实时输出。
 import {
   CircleCheck,
   ClipboardList,
@@ -101,16 +101,12 @@ export function EnvActionButton({ item, busy, disabled, onFix, small = true }: {
 }
 
 export default function EnvPage({ env, checking, onRecheck }: { env: EnvItem[]; checking: boolean; onRecheck: () => Promise<void> | void }) {
-  const { logs, running, results, batch, fix, fixAll } = useEnvFix();
+  const { logs, running, results, batch, fixAll } = useEnvFix();
   const bad = env.filter((e) => e.status === "error").length;
   const warn = env.filter((e) => e.status === "warn").length;
   const ok = env.filter((e) => e.status === "ok").length;
   const todo = fixable(env);
 
-  const runFix = async (id: string) => {
-    await fix(id);
-    await onRecheck();
-  };
   const runAll = async () => {
     await fixAll(todo.map((e) => e.id));
     await onRecheck();
@@ -189,7 +185,6 @@ export default function EnvPage({ env, checking, onRecheck }: { env: EnvItem[]; 
                       <th style={{ width: 90 }}>状态</th>
                       <th style={{ width: 110 }}>版本 / 延迟</th>
                       <th>说明</th>
-                      <th style={{ textAlign: "right", width: 190 }}>操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -223,15 +218,10 @@ export default function EnvPage({ env, checking, onRecheck }: { env: EnvItem[]; 
                                 </div>
                               )}
                             </td>
-                            <td style={{ textAlign: "right" }}>
-                              <div className="flex justify-end">
-                                <EnvActionButton item={e} busy={busy} disabled={batch && !busy} onFix={() => void runFix(e.id)} />
-                              </div>
-                            </td>
                           </tr>
                           {(busy || lines.length > 0) && (
                             <tr>
-                              <td colSpan={5} style={{ padding: "0 14px 10px" }}>
+                              <td colSpan={4} style={{ padding: "0 14px 10px" }}>
                                 <pre
                                   className="term scroll raw"
                                   data-testid={`env-log-${e.id}`}

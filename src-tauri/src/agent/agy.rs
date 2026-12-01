@@ -3,6 +3,7 @@
 //! 启动参数：`--input-format stream-json --output-format stream-json -p=`，续聊加 `--conversation <id>`，
 //! 额外可写目录逐个 `--add-dir <dir>`。注意 `-p` 会把下一个参数吞成提示词，所以必须写成 `-p=`（空提示），
 //! 其他选项都放在它前面。
+//! 子进程带 `AGY_CLI_DISABLE_AUTO_UPDATE=1`：agy 启动时会联网检查更新，可能拖慢甚至中途替换程序。
 //! prompt 走 stdin：一行 NDJSON `{"event":"user","message":{"content":"<prompt>"}}`，读到 EOF 结束。
 //!
 //! 项目级加载实测：工作目录下的 `AGENTS.md` 会被读入；`.agents/hooks.json` 里的 `PreToolUse` 钩子会执行，
@@ -48,11 +49,14 @@ impl AgentEngine for Agy {
         }
         args.push("-p=".into());
         let line = json!({"event": "user", "message": {"content": req.prompt}});
+        let mut env = common_env(req);
+        let (k, v) = crate::platform::locate::AGY_NO_UPDATE_ENV;
+        env.push((k.to_string(), v.to_string()));
         LaunchSpec {
             program: program.to_path_buf(),
             args,
             cwd: req.workspace.clone(),
-            env: common_env(req),
+            env,
             stdin: format!("{line}\n"),
             last_message_file: None,
         }
@@ -172,6 +176,7 @@ mod tests {
         assert_eq!(spec.args, ["--input-format", "stream-json", "--output-format", "stream-json", "-p="]);
         assert_eq!(spec.cwd, PathBuf::from("C:/ws/bot/g"));
         assert_eq!(spec.last_message_file, None);
+        assert!(spec.env.contains(&("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into())), "机器人运行时不让 agy 自动更新");
         // stdin 是一行 NDJSON，prompt 原样在 message.content 里
         assert!(spec.stdin.ends_with('\n') && spec.stdin.trim_end().lines().count() == 1);
         let v: Value = serde_json::from_str(spec.stdin.trim_end()).unwrap();
