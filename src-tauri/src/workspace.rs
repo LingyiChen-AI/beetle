@@ -12,6 +12,8 @@
 //!   【工作目录下的 `.codex/rules` 是否被自动加载：未核实】——Task 9 拉起 Codex 时应显式保证（例如 `-c` 或
 //!   用户级 `~/.codex/rules`），并保留 AGENTS.md 里的文字禁令作兜底。
 //! - Claude Code：`.claude/settings.json` 的 `permissions.deny` + `additionalDirectories`，规则写法见 `skills::BUILTIN_DENY`。
+//! - agy（Antigravity CLI）：读 `AGENTS.md`；禁止清单由 `.agents/hooks.json` 的 `PreToolUse` 钩子调
+//!   `beetle --agy-guard .agents/beetle-guard.json` 判定（见 `agy_guard`、`agent::agy`）。
 
 use crate::platform::paths;
 use crate::skills;
@@ -170,6 +172,43 @@ fn codex_rules(deny: &[String]) -> String {
     out
 }
 
+/// agy 守卫规则（`.agents/beetle-guard.json`）：禁止清单里的前缀规则 + 不许写的路径。
+fn agy_guard_rules(dir: &Path, deny: &[String], code_cache: &Path) -> crate::agy_guard::GuardRules {
+    let ws = fwd(dir);
+    let ws = ws.trim_end_matches('/');
+    let mut protect: Vec<String> = [".claude", ".codex", ".agents", "CLAUDE.md", "AGENTS.md", "beetle.runtime.json"]
+        .iter()
+        .map(|t| format!("{ws}/{t}"))
+        .collect();
+    protect.push(fwd(code_cache));
+    crate::agy_guard::GuardRules {
+        deny: deny.iter().filter_map(|r| bash_prefix(r)).map(|t| t.into_iter().map(String::from).collect()).collect(),
+        protect,
+    }
+}
+
+/// agy 的 `.agents/hooks.json`：所有工具调用前先过 `beetle --agy-guard`。钩子在 `.agents/` 目录下执行，
+/// 规则文件用相对路径；钩子命令原样交给 `cmd /c`（Windows）/ `sh -c`，程序路径加引号。
+fn agy_hooks(exe: &str) -> Value {
+    json!({
+        "beetle-guard": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("\"{exe}\" --agy-guard {}", crate::agy_guard::RULES_FILE),
+                    "timeout": 15
+                }]
+            }]
+        }
+    })
+}
+
+/// 本机原生写法的客户端路径（`cmd /c` 里用反斜杠最稳）。
+fn beetle_exe_native() -> String {
+    std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "beetle".to_string())
+}
+
 /// 追加到 CLAUDE.md / AGENTS.md 末尾的文字禁令（Codex 规则文件未必被加载时的兜底）。
 fn deny_section(deny: &[String]) -> String {
     let cmds: Vec<String> = deny
@@ -291,6 +330,16 @@ pub fn prepare(
         &serde_json::to_string_pretty(&settings).map_err(|e| format!("序列化 settings.json 失败：{e}"))?,
     )?;
     write_file(&dir.join(".codex").join("rules").join("beetle.rules"), &codex_rules(&deny))?;
+    let agents = dir.join(".agents");
+    write_file(
+        &agents.join(crate::agy_guard::RULES_FILE),
+        &serde_json::to_string_pretty(&agy_guard_rules(&dir, &deny, &cfg.code_cache_dir()))
+            .map_err(|e| format!("序列化 agy 守卫规则失败：{e}"))?,
+    )?;
+    write_file(
+        &agents.join("hooks.json"),
+        &serde_json::to_string_pretty(&agy_hooks(&beetle_exe_native())).map_err(|e| format!("序列化 hooks.json 失败：{e}"))?,
+    )?;
     // 改名前生成的同名文件留在旧工作区里：删掉，免得 Codex 同时加载两份规则、Agent 读到过期配置
     let _ = std::fs::remove_file(dir.join(".codex").join("rules").join("bug-patrol.rules"));
     let _ = std::fs::remove_file(dir.join("bug-patrol.runtime.json"));
@@ -447,6 +496,41 @@ mod tests {
         assert!(deny.iter().all(|r| !r.starts_with("Write(")), "Write(path) 规则无效，不应出现");
         let dirs = s["permissions"]["additionalDirectories"].as_array().unwrap();
         assert!(dirs.iter().any(|d| d.as_str().unwrap() == paths::code_cache_dir().to_string_lossy().replace('\\', "/")));
+    }
+
+    #[test]
+    fn agy_hooks_and_guard_rules_are_written() {
+        let _h = test_home();
+        let (cfg, mut bot, group, interp, trig) = fixture();
+        bot.extra_deny = vec!["Bash(curl:*)".into(), "Bash(weird*:*)".into()];
+        let ws = prepare(&cfg, &bot, &group, &interp, &trig).unwrap();
+        let hooks: Value = serde_json::from_str(&read(&ws.dir.join(".agents/hooks.json"))).unwrap();
+        let h = &hooks["beetle-guard"]["PreToolUse"][0];
+        assert_eq!(h["matcher"], "*");
+        let cmd = h["hooks"][0]["command"].as_str().unwrap();
+        assert!(cmd.starts_with('"') && cmd.ends_with("\" --agy-guard beetle-guard.json"), "{cmd}");
+
+        let rules: crate::agy_guard::GuardRules =
+            serde_json::from_str(&read(&ws.dir.join(".agents/beetle-guard.json"))).unwrap();
+        assert!(rules.deny.contains(&vec!["git".to_string(), "push".to_string()]));
+        assert!(rules.deny.contains(&vec!["curl".to_string()]));
+        assert!(rules.deny.iter().all(|r| r.iter().all(|t| !t.contains('*'))), "带通配符的规则跳过");
+        let wsd = ws.dir.to_string_lossy().replace('\\', "/");
+        for t in [".agents", "AGENTS.md", "CLAUDE.md", "beetle.runtime.json", ".claude", ".codex"] {
+            assert!(rules.protect.contains(&format!("{wsd}/{t}")), "缺少 {t}：{:?}", rules.protect);
+        }
+        assert!(rules.protect.contains(&paths::code_cache_dir().to_string_lossy().replace('\\', "/")));
+        // 用生成的规则实际判一次
+        let v = crate::agy_guard::decide(
+            &json!({"cwd": wsd, "toolCall": {"name": "run_command", "args": {"CommandLine": "cd x && git push"}}}),
+            &rules,
+        );
+        assert_eq!(v["decision"], "deny");
+        let v = crate::agy_guard::decide(
+            &json!({"cwd": wsd, "toolCall": {"name": "write_file", "args": {"Path": "AGENTS.md"}}}),
+            &rules,
+        );
+        assert_eq!(v["decision"], "deny");
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub fn program_name(engine: Engine) -> &'static str {
     match engine {
         Engine::Claude => "claude",
         Engine::Codex => "codex",
+        Engine::Agy => "agy",
     }
 }
 

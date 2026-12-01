@@ -1,10 +1,11 @@
-//! Agent 引擎：每次 @ 在群工作目录里拉起一个非交互的 Claude Code / Codex 进程，
+//! Agent 引擎：每次 @ 在群工作目录里拉起一个非交互的 Claude Code / Codex / agy 进程，
 //! 本模块只负责「怎么拉起」（`launch`）和「怎么把它的 JSONL 事件流翻译成界面步骤与最终答案」（`parse_line`），
 //! 不负责起进程、超时和杀进程（Task 8/9）。
 //!
 //! 铁律：助手的自由文本绝不能变成 `AgentEvent::Final`。最终答案只来自引擎自己的「最终结果通道」：
-//! Claude 的 `result` 事件、Codex 的 `-o` 最后消息文件。这样 Agent 中途崩溃时，半截文字不会被发进群里。
+//! Claude 的 `result` 事件、Codex 的 `-o` 最后消息文件、agy 的 `result` 事件。这样 Agent 中途崩溃时，半截文字不会被发进群里。
 
+pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod steps;
@@ -66,6 +67,7 @@ pub fn engine_for(engine: Engine) -> Box<dyn AgentEngine> {
     match engine {
         Engine::Claude => Box::new(claude::Claude),
         Engine::Codex => Box::new(codex::Codex),
+        Engine::Agy => Box::new(agy::Agy),
     }
 }
 
@@ -218,7 +220,7 @@ mod tests {
             proxy: None,
             extra_writable_dirs: vec![],
         };
-        for eng in [Engine::Claude, Engine::Codex] {
+        for eng in [Engine::Claude, Engine::Codex, Engine::Agy] {
             let e = engine_for(eng);
             let spec = e.launch(Path::new("x"), &req);
             assert!(spec.env.iter().all(|(k, _)| !k.to_uppercase().contains("PROXY")));
@@ -230,7 +232,7 @@ mod tests {
                 .contains(&("BUG_PATROL_RUNTIME".into(), "C:/ws/beetle.runtime.json".into())), "旧名也要设，兼容旧版脚本");
         }
         req.proxy = Some("http://127.0.0.1:7890".into());
-        for eng in [Engine::Claude, Engine::Codex] {
+        for eng in [Engine::Claude, Engine::Codex, Engine::Agy] {
             let spec = engine_for(eng).launch(Path::new("x"), &req);
             let get = |k: &str| spec.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
             assert_eq!(get("HTTPS_PROXY"), Some("http://127.0.0.1:7890"));

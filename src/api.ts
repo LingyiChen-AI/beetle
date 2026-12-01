@@ -30,7 +30,7 @@ function listen<T>(event: string, cb: (e: { payload: T }) => void): Promise<Unli
   return tauriListen<T>(event, cb);
 }
 
-export type Engine = "claude" | "codex";
+export type Engine = "claude" | "codex" | "agy";
 export type Trigger = "owner" | "all";
 /** 触发方式：mention = @ 机器人；pr_link = 群里发 Gitee / GitHub PR 链接自动触发（不用 @）；both = 两者都可。 */
 export type TriggerMode = "mention" | "pr_link" | "both";

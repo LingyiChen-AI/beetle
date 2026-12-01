@@ -99,6 +99,7 @@ fn engine_str(e: Engine) -> &'static str {
     match e {
         Engine::Claude => "claude",
         Engine::Codex => "codex",
+        Engine::Agy => "agy",
     }
 }
 
@@ -106,6 +107,7 @@ fn engine_parse(s: &str) -> Result<Engine, String> {
     match s {
         "claude" => Ok(Engine::Claude),
         "codex" => Ok(Engine::Codex),
+        "agy" => Ok(Engine::Agy),
         other => Err(format!("未知的引擎：{other}")),
     }
 }

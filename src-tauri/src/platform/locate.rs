@@ -54,6 +54,8 @@ pub fn extra_dirs() -> Vec<PathBuf> {
     }
     if let Some(l) = env_dir("LOCALAPPDATA") {
         v.push(l.join("Programs"));
+        // Antigravity CLI 的默认安装位置（安装程序不一定把它加进 PATH）
+        v.push(l.join("agy").join("bin"));
     }
     #[cfg(unix)]
     v.extend(super::env_path::fallback_dirs());

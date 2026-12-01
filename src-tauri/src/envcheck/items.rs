@@ -8,6 +8,7 @@ pub fn label(id: &str) -> &'static str {
     match id {
         "claude" => "Claude Code CLI",
         "codex" => "Codex CLI",
+        "agy" => "Antigravity CLI（agy）",
         "node" => "Node.js",
         "python" => "Python",
         "git" => "Git",
@@ -73,6 +74,7 @@ pub fn check(id: &str, p: &dyn Probe) -> EnvItem {
     match id {
         "claude" => check_engine(it, p, "claude", "claude auth login 或 /login"),
         "codex" => check_engine(it, p, "codex", "codex login"),
+        "agy" => check_engine(it, p, "agy", "agy（首次运行时登录）"),
         "node" => check_runtime(it, p, "node", Some((18, 0)), "Node.js"),
         "python" => check_python(it, p),
         "git" => check_runtime(it, p, "git", None, "Git"),
@@ -116,6 +118,14 @@ fn check_engine(it: EnvItem, p: &dyn Probe, name: &str, _login_hint: &str) -> En
 
 /// `claude auth status` / `codex login status`：退出码 0 且没有明确写未登录才算已登录。
 fn login_state(p: &dyn Probe, path: &Path, name: &str) -> Option<bool> {
+    // agy 没有查登录状态的子命令：`agy models` 能列出模型（每行「id<Tab>名称」）就算已登录
+    if name == "agy" {
+        return match p.run(path, &["models"]) {
+            Ok((0, out)) => Some(out.lines().any(|l| l.contains('\t'))),
+            Ok(_) => Some(false),
+            Err(_) => None,
+        };
+    }
     let args: &[&str] = if name == "claude" { &["auth", "status"] } else { &["login", "status"] };
     match p.run(path, args) {
         Ok((0, out)) => {

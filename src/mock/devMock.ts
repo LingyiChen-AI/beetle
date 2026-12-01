@@ -7,6 +7,7 @@ import type {
   BotState,
   BotView,
   CatalogEntry,
+  Engine,
   EnvItem,
   Group,
   ProjectsView,
@@ -457,7 +458,7 @@ interface MockStatRun {
   chat_id: string;
   group_name: string;
   sender: string;
-  engine: "claude" | "codex";
+  engine: Engine;
   status: "replied" | "failed" | "timeout" | "cancelled";
   started_at: number;
   dur: number;
@@ -582,7 +583,7 @@ function mockStats(range: "today" | "7d" | "30d", botId: string | null) {
       .sort((x, y) => y.runs - x.runs),
     by_group: top((r) => [r.chat_id, r.group_name]),
     by_sender: top((r) => [`name:${r.sender}`, r.sender]),
-    by_engine: (["claude", "codex"] as const)
+    by_engine: (["claude", "codex", "agy"] as const)
       .map((e) => ({ engine: e, runs: cur.filter((r) => r.engine === e).length }))
       .filter((e) => e.runs > 0)
       .sort((x, y) => y.runs - x.runs),
@@ -892,7 +893,7 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       const base = ["node", "python", "git", "lark_cli", "lark_login", "net_feishu"];
       return delay({
         base,
-        engines: ["claude", "codex"],
+        engines: ["claude", "codex", "agy"],
         bots: Object.fromEntries(
           bots.map((b): [string, string[]] => [b.id, [b.engine, ...base, ...(b.skills.includes("pr-review") || b.template === "code-review" ? ["ocr"] : [])]]),
         ),

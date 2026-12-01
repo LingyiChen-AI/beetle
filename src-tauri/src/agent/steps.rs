@@ -14,7 +14,7 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
 
 /// 简化的 shell 分词：支持单引号、双引号（双引号内 `\"` 还原为 `"`，其余反斜杠原样保留，
 /// 这样 Windows 路径不会被吃掉）。引号不闭合返回 None。
-fn tokenize(cmd: &str) -> Option<Vec<String>> {
+pub(crate) fn tokenize(cmd: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = cmd.chars().collect();
     let mut out = Vec::new();
     let mut cur = String::new();

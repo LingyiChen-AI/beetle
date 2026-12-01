@@ -134,6 +134,7 @@ export default function ConfigTab({
               options={[
                 { value: "claude", label: "Claude Code" },
                 { value: "codex", label: "Codex" },
+                { value: "agy", label: "Antigravity" },
               ]}
             />
           </div>

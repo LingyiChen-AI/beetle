@@ -6,7 +6,7 @@ import type { EnvItem, EnvRequirements } from "./api";
 
 /** 后端规则还没取到（或取失败）时的兜底：与 envcheck::BASE_IDS / ENGINE_IDS 一致。 */
 const FALLBACK_BASE = ["node", "python", "git", "lark_cli", "lark_login", "net_feishu"];
-const FALLBACK_ENGINES = ["claude", "codex"];
+const FALLBACK_ENGINES = ["claude", "codex", "agy"];
 
 /** 某个机器人的阻断项。规则未知（后端没返回这个机器人）时不在前端拦，交给后端 start_bot 判断。 */
 export function botBlockers(env: EnvItem[], req: EnvRequirements | null, botId: string): EnvItem[] {

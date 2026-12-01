@@ -249,7 +249,7 @@ fn requirements_per_bot_ignore_unused_engine() {
     let cfg = config::AppConfig { bots: vec![claude_bot, codex_bot], ..Default::default() };
     let req = requirements(&cfg, &[skill("pr-review", &["python", "git"])]);
     assert_eq!(req.base, BASE_IDS.to_vec());
-    assert_eq!(req.engines, vec!["claude", "codex"]);
+    assert_eq!(req.engines, vec!["claude", "codex", "agy"]);
     assert!(req.bots["b1"].contains(&"claude") && !req.bots["b1"].contains(&"codex"));
     assert!(req.bots["b1"].contains(&"ocr"));
     assert!(req.bots["b2"].contains(&"codex") && !req.bots["b2"].contains(&"ocr"));
@@ -261,6 +261,17 @@ fn requirements_per_bot_ignore_unused_engine() {
     // 警告不拦
     let env = vec![item("git", Status::Warn)];
     assert!(blockers(&env, &req.bots["b1"]).is_empty());
+
+    // agy 机器人只要 agy 这一个引擎
+    let mut agy_bot = Bot::new_default("b3", "三", "cli_c");
+    agy_bot.engine = Engine::Agy;
+    agy_bot.skills = vec![];
+    let cfg = config::AppConfig { bots: vec![agy_bot], ..Default::default() };
+    let req = requirements(&cfg, &[]);
+    assert!(req.bots["b3"].contains(&"agy") && !req.bots["b3"].contains(&"claude") && !req.bots["b3"].contains(&"codex"));
+    let env = vec![item("claude", Status::Error), item("agy", Status::Error)];
+    let b3: Vec<&str> = blockers(&env, &req.bots["b3"]).iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(b3, vec!["agy"]);
 }
 
 #[test]
@@ -268,7 +279,7 @@ fn requirements_serialize_for_frontend() {
     let cfg = config::AppConfig { bots: vec![Bot::new_default("b1", "一", "cli_a")], ..Default::default() };
     let v = serde_json::to_value(requirements(&cfg, &[])).unwrap();
     assert_eq!(v["base"][0], "node");
-    assert_eq!(v["engines"], serde_json::json!(["claude", "codex"]));
+    assert_eq!(v["engines"], serde_json::json!(["claude", "codex", "agy"]));
     assert!(v["bots"]["b1"].as_array().unwrap().iter().any(|x| x == "claude"));
 }
 

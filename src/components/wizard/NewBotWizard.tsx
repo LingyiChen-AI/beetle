@@ -66,6 +66,7 @@ const TRIGGER_OPTIONS: [Trigger, string][] = [
 const ENGINES: [Engine, string][] = [
   ["claude", "Claude Code"],
   ["codex", "Codex"],
+  ["agy", "Antigravity"],
 ];
 
 function Seg<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {

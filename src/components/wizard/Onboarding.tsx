@@ -57,7 +57,7 @@ export default function Onboarding({
 
   // 只拦基础项 + 「至少一个引擎可用」（只装 Claude Code 不装 Codex 也能继续）
   const errors = onboardingBlockers(env, requirements);
-  const engineIds = requirements?.engines ?? ["claude", "codex"];
+  const engineIds = requirements?.engines ?? ["claude", "codex", "agy"];
   const engineBlocked = errors.some((e) => engineIds.includes(e.id));
   const todo = fixable(env);
 
@@ -91,7 +91,7 @@ export default function Onboarding({
           </div>
           <div style={{ fontSize: 22, fontWeight: 700, marginTop: 16 }}>欢迎使用 Beetle</div>
           <div style={{ color: "var(--muted)", lineHeight: 1.8, marginTop: 8 }}>
-            在飞书群里 @ 机器人，它会在你这台电脑上用 Claude Code / Codex 读群聊、同步最新 release 代码、只读查关联的数据源，把结论回复到群里。
+            在飞书群里 @ 机器人，它会在你这台电脑上用 Claude Code / Codex / Antigravity 读群聊、同步最新 release 代码、只读查关联的数据源，把结论回复到群里。
           </div>
           <div style={{ color: "var(--muted)", fontSize: 12, marginTop: 12 }}>大约 3 分钟完成设置：检查环境 → 导入旧版（如有）→ 创建第一个机器人</div>
         </div>

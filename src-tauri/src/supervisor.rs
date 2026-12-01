@@ -170,6 +170,7 @@ impl SupervisorDeps {
         let mut engines: HashMap<Engine, Arc<dyn AgentEngine>> = HashMap::new();
         engines.insert(Engine::Claude, Arc::new(Claude));
         engines.insert(Engine::Codex, Arc::new(Codex));
+        engines.insert(Engine::Agy, Arc::new(crate::agent::agy::Agy));
         SupervisorDeps {
             runner: Arc::new(RunnerDeps { store, engines, locate: Arc::new(runner::find_engine), interpreters }),
             transport: feishu_transport(),

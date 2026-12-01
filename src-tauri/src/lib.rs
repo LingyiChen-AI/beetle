@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agy_guard;
 pub mod catalog;
 pub mod commands;
 pub mod commands_catalog_view;

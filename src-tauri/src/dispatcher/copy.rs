@@ -23,6 +23,7 @@ pub fn engine_display(engine: Engine) -> &'static str {
     match engine {
         Engine::Claude => "Claude Code",
         Engine::Codex => "Codex",
+        Engine::Agy => "Antigravity CLI（agy）",
     }
 }
 

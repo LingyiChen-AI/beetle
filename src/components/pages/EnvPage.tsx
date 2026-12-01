@@ -38,6 +38,7 @@ export const GROUPS: { id: EnvGroup; label: string }[] = [
 const ID_ICON: Record<string, LucideIcon> = {
   claude: Terminal,
   codex: Terminal,
+  agy: Terminal,
   node: Hexagon,
   python: FileCode,
   git: GitBranch,

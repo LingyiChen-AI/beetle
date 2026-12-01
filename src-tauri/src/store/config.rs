@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub enum Engine {
     Claude,
     Codex,
+    /// Antigravity CLI（命令 `agy`）
+    Agy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -697,6 +699,8 @@ mod tests {
     #[test]
     fn engine_and_trigger_serialize_lowercase() {
         assert_eq!(serde_json::to_string(&Engine::Codex).unwrap(), "\"codex\"");
+        assert_eq!(serde_json::to_string(&Engine::Agy).unwrap(), "\"agy\"");
+        assert_eq!(serde_json::from_str::<Engine>("\"agy\"").unwrap(), Engine::Agy);
         assert_eq!(serde_json::to_string(&Engine::Claude).unwrap(), "\"claude\"");
         assert_eq!(serde_json::to_string(&Trigger::Owner).unwrap(), "\"owner\"");
         assert_eq!(serde_json::to_string(&Trigger::All).unwrap(), "\"all\"");

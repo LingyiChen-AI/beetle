@@ -80,12 +80,17 @@ pub fn plan_for(id: &str, kind: ActionKind, os: Os) -> Result<Plan, String> {
         ("git", ActionKind::Install) => pkg_manager_plan(os, "Git.Git", "git", "https://git-scm.com/downloads"),
         ("claude", ActionKind::Install) => npm_plan("@anthropic-ai/claude-code"),
         ("codex", ActionKind::Install) => npm_plan("@openai/codex"),
+        ("agy", ActionKind::Install) => Plan::Manual(
+            "Antigravity CLI 没有 npm 包，请从 https://antigravity.google 下载安装（Windows 默认装在 %LOCALAPPDATA%\\agy\\bin），装好后点「重新检测」".into(),
+        ),
         ("lark_cli" | "lark_login", ActionKind::Install) => npm_plan("@larksuite/cli"),
         ("ocr", ActionKind::Install) => npm_plan("@alibaba-group/open-code-review"),
         ("meegle_cli" | "meegle_login", ActionKind::Install) => npm_plan("@lark-project/meegle"),
         ("meegle_login", ActionKind::Login) => Plan::Terminal { args: s(&["meegle", "auth", "login"]) },
         ("claude", ActionKind::Login) => Plan::Terminal { args: s(&["claude", "auth", "login"]) },
         ("codex", ActionKind::Login) => Plan::Terminal { args: s(&["codex", "login"]) },
+        // agy 首次运行时在终端里引导登录
+        ("agy", ActionKind::Login) => Plan::Terminal { args: s(&["agy"]) },
         ("lark_login", ActionKind::Login) => Plan::Terminal { args: s(&["lark-cli", "auth", "login"]) },
         ("system_proxy", ActionKind::Fix) => Plan::Manual(
             "客户端不会改动你的环境变量。如需移除：Windows 打开「系统属性 - 环境变量」删除 HTTPS_PROXY / HTTP_PROXY / ALL_PROXY；macOS 检查 shell 配置文件和 launchctl getenv。".into(),

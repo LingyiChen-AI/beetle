@@ -9,6 +9,10 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--db-query") {
         std::process::exit(beetle_lib::dbquery::cli_main(&args[2..]));
     }
+    // agy 工具调用守卫：beetle --agy-guard <规则文件>，由工作目录 .agents/hooks.json 的 PreToolUse 钩子调用，不启动界面。
+    if args.get(1).map(String::as_str) == Some("--agy-guard") {
+        std::process::exit(beetle_lib::agy_guard::cli_main(&args[2..]));
+    }
     if args.get(1).map(String::as_str) == Some("--import-secret") {
         let Some(app_id) = args.get(2) else {
             eprintln!("用法：beetle --import-secret <app_id>（密钥从标准输入读入）");
