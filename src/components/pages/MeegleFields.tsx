@@ -80,6 +80,12 @@ const aiOf = (f: MeegleForm["fields"][number]): MeegleAiField => ({
 
 const isMulti = (ty: string) => ty.startsWith("multi") && ty !== "multi_text";
 
+/** 关联工作项类字段（如「工单发现版本」）：值是另一个工作项的 id，没有下拉选项，只能由建单脚本按名称现查，不能填固定文字。 */
+export const isRelated = (ty: string) => {
+  const t = ty.toLowerCase();
+  return t.includes("related") && (t.includes("work_item") || t.includes("workitem"));
+};
+
 /** AI 判断的可选范围限定为 allowed（按当前选项刷新名称；全被删掉时恢复全部）；默认值不在范围内就不兜底。 */
 export function narrowAi(f: MeegleForm["fields"][number], allowed: string[]): MeegleAiField {
   const kept = f.options.filter((o) => allowed.includes(o.id));
@@ -96,6 +102,11 @@ export function syncFields(t: MeegleTarget, form: MeegleForm): Pick<MeegleTarget
   for (const f of form.fields) {
     if (f.auto) continue;
     const old = t.fields.find((x) => x.field_key === f.field_key);
+    if (isRelated(f.field_type)) {
+      // 关联工作项字段只能交给建单脚本按名称匹配；旧配置里填的固定文字建单必失败，丢掉
+      ai_fields.push(aiOf(f));
+      continue;
+    }
     if (old) {
       fields.push(old);
       continue;
@@ -337,6 +348,7 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
                   const cur = t.fields.find((x) => x.field_key === f.field_key);
                   const isAi = ai.some((x) => x.field_key === f.field_key);
                   const multi = isMulti(f.field_type);
+                  const related = isRelated(f.field_type);
                   const curId = cur ? (multi ? ((JSON.parse(cur.value) as string[])[0] ?? null) : cur.value) : null;
                   return (
                     <div
@@ -351,9 +363,11 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
                         <button type="button" aria-pressed={isAi} data-testid={`mg-ai-${k}-${f.field_key}`} className={isAi ? "on" : ""} onClick={() => setAi(f, true)}>
                           AI 判断
                         </button>
-                        <button type="button" aria-pressed={!isAi} className={!isAi ? "on" : ""} onClick={() => setAi(f, false)}>
-                          固定值
-                        </button>
+                        {!related && (
+                          <button type="button" aria-pressed={!isAi} className={!isAi ? "on" : ""} onClick={() => setAi(f, false)}>
+                            固定值
+                          </button>
+                        )}
                       </div>
                       {isAi ? (
                         f.options.length ? (
@@ -383,7 +397,7 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
                           </div>
                         ) : (
                           <div style={{ fontSize: 12, color: "var(--muted)" }} data-testid={`mg-ai-note-${k}-${f.field_key}`}>
-                            按问题填写文字
+                            {related ? "建单时按名称自动匹配飞书项目里的工作项（如版本），对不上时填最新的并注明" : "按问题填写文字"}
                           </div>
                         )
                       ) : f.options.length === 0 ? (

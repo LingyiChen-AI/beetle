@@ -228,3 +228,76 @@ def test_assignee_from_candidates(tmp_path):
 def test_plan_shows_candidates_and_rules():
     s = bm.describe_plan("demo", {"record": {"meegle": True}, "meegle": {**ASSIGN_CFG, "priority_rule": "P0：全挂"}})
     assert "李四（默认）、张三" in s and "分派规则：前端问题给张三" in s and "优先级规则：P0：全挂" in s
+
+
+# ---- 关联工作项字段（如「工单发现版本」）：值是版本工作项的 id，建单时按名称现查 ----
+
+VERSIONS = [("2.4.3", 7172825369), ("2.4.2", 7165839476), ("2.4.10", 7100000001), ("2.3.4", 7137818691)]
+REL_CFG = {**CFG, "ai_fields": [
+    {"field_key": "field_3d90a0", "field_name": "工单发现版本", "field_type": "work_item_related_select", "options": [], "fallback": None},
+]}
+
+
+class FakeRelCli(FakeCli):
+    """在 FakeCli 上加：meta-fields 给出关联类型；查版本类型的 MQL 返回版本列表，查缺陷的 MQL 照旧（同名判重）。"""
+
+    def __init__(self, versions=VERSIONS, **kw):
+        super().__init__(**kw)
+        self.versions = versions
+
+    def __call__(self, args):
+        head = tuple(args[:2])
+        if head == ("workitem", "meta-fields"):
+            self.calls.append(args)
+            return {"list": [{"field_key": "field_3d90a0", "field_type": "workitem_related_select",
+                              "related_work_item_info": [{"project_key": "pk1", "work_item_type": "ver_t"}]}]}
+        if head == ("workitem", "query") and "`ver_t`" in args[args.index("--mql") + 1]:
+            self.calls.append(args)
+            rows = [{"moql_field_list": [{"key": "work_item_id", "value": {"long_value": i}},
+                                         {"key": "name", "value": {"string_value": n}}]} for n, i in self.versions]
+            return {"data": {"1": rows}}
+        return super().__call__(args)
+
+
+def test_related_field_maps_name_to_work_item_id(tmp_path):
+    cli = FakeRelCli()
+    proj = {"record": {"meegle": True}, "meegle": REL_CFG}
+    code, out, err = run_main(tmp_path, cli, project=proj, extra=["--field", "工单发现版本=V2.4.2"])
+    assert code == 0, err
+    f = cli.created_fields()
+    assert f["field_3d90a0"] == 7165839476
+    assert "[注意]" not in out and "注意：" not in f["description"]
+
+
+def test_related_field_falls_back_to_latest_version_with_note(tmp_path):
+    proj = {"record": {"meegle": True}, "meegle": REL_CFG}
+    # 填了不存在的版本 → 按版本号取最新（2.4.10 比 2.4.3 新），输出和工单描述里都注明
+    cli = FakeRelCli()
+    code, out, err = run_main(tmp_path, cli, project=proj, extra=["--field", "工单发现版本=2.4.4"])
+    assert code == 0, err
+    f = cli.created_fields()
+    assert f["field_3d90a0"] == 7100000001
+    assert "「工单发现版本」填的「2.4.4」在飞书项目里没有，先填了最新的 2.4.10，请人工核对" in out
+    assert "注意：「工单发现版本」填的「2.4.4」" in f["description"]
+    # 没传 → 同样填最新
+    cli = FakeRelCli()
+    code, out, _ = run_main(tmp_path, cli, project=proj)
+    assert code == 0 and cli.created_fields()["field_3d90a0"] == 7100000001
+    assert "没有给值" in out
+
+
+def test_related_field_without_candidates_fails_clearly(tmp_path):
+    cli = FakeRelCli(versions=[])
+    code, _, err = run_main(tmp_path, cli, project={"record": {"meegle": True}, "meegle": REL_CFG})
+    assert code == 2 and "一个都没有" in err
+    assert not any(a[:2] == ["workitem", "create"] for a in cli.calls)
+
+
+def test_plan_lists_related_candidates_newest_first():
+    out, err = io.StringIO(), io.StringIO()
+    code = bm.main(["--project", "demo", "--plan"], load_runtime=lambda: {"projects": {"demo": {"record": {"meegle": True}, "meegle": REL_CFG}}},
+                   client=bm.Client(run=FakeRelCli()), out=out, err=err)
+    assert code == 0, err.getvalue()
+    assert "--field 工单发现版本=<2.4.10/2.4.3/2.4.2/2.3.4（关联工作项，填名称；对不上时填最新的）>" in out.getvalue()
+    # 不给现查结果时也不报错，只说明怎么填
+    assert "关联工作项名称，建单时现查换成 id" in bm.describe_plan("demo", {"record": {"meegle": True}, "meegle": REL_CFG})

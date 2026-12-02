@@ -132,6 +132,12 @@ fn one_line(s: &str) -> String {
 }
 
 /// 优先级交给 AI 判断时，才把优先级规则写给 Agent。
+/// 关联工作项类字段（如「工单发现版本」）：值是另一个工作项的 id，可选项要建单时现查（见 bp_meegle.py `is_related`）。
+pub fn is_related_field(ty: &str) -> bool {
+    let t = ty.to_ascii_lowercase();
+    t.contains("related") && (t.contains("work_item") || t.contains("workitem"))
+}
+
 fn judge_priority(m: &crate::store::config::MeegleTarget) -> bool {
     m.ai_fields.iter().any(|f| f.field_key == "priority" || f.field_name.contains("优先级"))
 }
@@ -153,7 +159,9 @@ pub fn record_desc(p: &Project) -> String {
                     .iter()
                     .map(|f| {
                         let name = if f.field_name.is_empty() { &f.field_key } else { &f.field_name };
-                        if f.options.is_empty() {
+                        if is_related_field(&f.field_type) {
+                            format!("{name}（关联工作项，先 --plan 看可选名称再填）")
+                        } else if f.options.is_empty() {
                             format!("{name}（填文字）")
                         } else {
                             format!("{name}（{}）", f.options.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join("/"))
@@ -392,6 +400,16 @@ mod tests {
         let desc = record_desc(&p);
         assert!(desc.starts_with("建飞书项目工单（AI 客服 · 缺陷；建单时按问题判断：优先级（P0/P1）；优先级规则：P0："), "{desc}");
         assert!(!desc.contains('\n'), "规则压成一行");
+        // 关联工作项字段：没有下拉选项，也不能当文字填，提示先 --plan 看可选名称
+        p.meegle.as_mut().unwrap().ai_fields.push(crate::store::config::MeegleAiField {
+            field_key: "field_3d90a0".into(),
+            field_name: "工单发现版本".into(),
+            field_type: "work_item_related_select".into(),
+            ..Default::default()
+        });
+        assert!(record_desc(&p).contains("工单发现版本（关联工作项，先 --plan 看可选名称再填）"));
+        assert!(is_related_field("workitem_related_multi_select") && !is_related_field("select"));
+        p.meegle.as_mut().unwrap().ai_fields.pop();
         {
             let m = p.meegle.as_mut().unwrap();
             m.priority_rule = "P0：全挂\nP1：部分挂".into();
