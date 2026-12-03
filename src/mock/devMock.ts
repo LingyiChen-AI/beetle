@@ -404,6 +404,13 @@ const templateText: Record<string, string> = {
 {{PROJECTS_BLOCK}}
 3. pr_review_state.py get 读上一轮结果，标注已处理 / 未处理 / 新发现。
 4. 只报真实问题，按严重度给出 文件:行号 和理由，最终输出结构化 JSON。`,
+  // 自建模板（截图时看模板标签多了之后的排版）
+  "freelink-assistant": `# 业务助手（{{GROUP_NAME}}）
+
+群里有人 @你 时：读代码回答使用问题、按页面口径只读查库、排查问题并记到群文档。`,
+  "skill-release": `# 技能发布（{{GROUP_NAME}}）
+
+按群里的要求打包技能并发布。`,
 };
 const templateModified = new Set<string>(["bug-hunt"]);
 const skillSettings: Record<string, Record<string, unknown>> = {};

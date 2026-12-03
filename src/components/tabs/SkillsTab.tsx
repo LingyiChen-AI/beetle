@@ -175,9 +175,15 @@ export default function SkillsTab({ view, onChanged }: { view: BotView; onChange
       </div>
 
       <div className="flex min-h-0 flex-col" style={{ padding: 16 }}>
-        <div className="flex items-center" style={{ gap: 10, marginBottom: 10 }}>
-          <div style={{ fontWeight: 600 }}>流程模板</div>
-          <div className="seg" role="radiogroup" aria-label="流程模板">
+        <div className="flex items-center" style={{ gap: 10, marginBottom: 8 }}>
+          <div style={{ fontWeight: 600, whiteSpace: "nowrap" }}>流程模板</div>
+          <div className="flex-1" />
+          <span style={{ color: "var(--muted)", fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            生成到每个群工作目录的 <span className="mono">CLAUDE.md</span>
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center" style={{ gap: 10, marginBottom: 10 }}>
+          <div className="seg" role="radiogroup" aria-label="流程模板" style={{ flexWrap: "wrap", maxWidth: "100%" }}>
             {templates.map((t) => (
               <button key={t.name} type="button" role="radio" aria-checked={editing === t.name} className={`tr ${editing === t.name ? "on" : ""}`} onClick={() => void switchTo(t.name)}>
                 {templateName(t.name)}
@@ -208,10 +214,6 @@ export default function SkillsTab({ view, onChanged }: { view: BotView; onChange
               </button>
             </span>
           )}
-          <div className="flex-1" />
-          <span style={{ color: "var(--muted)", fontSize: 12 }}>
-            生成到每个群工作目录的 <span className="mono">CLAUDE.md</span>
-          </span>
         </div>
         <div style={{ color: "var(--muted)", fontSize: 12, marginBottom: 8 }}>
           {info ? (info.builtin ? (info.modified ? "内置 · 已修改" : "内置") : "自建") : "新模板（未保存）"} · 可用变量{" "}

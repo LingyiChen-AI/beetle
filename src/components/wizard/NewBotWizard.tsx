@@ -49,11 +49,12 @@ export function newBot(): Bot {
   };
 }
 
-/** 选模板时连带改默认值：选「代码审查」→ 群里发 PR 链接触发、技能 PR 审查 + 代码同步；从代码审查换回别的模板 → 恢复默认。 */
+/** 选模板时连带改默认值：选「代码审查」→ 群里发 PR 链接触发、技能 PR 审查 + 代码同步；从代码审查换回别的模板 → 恢复默认。
+ *  别的模板都靠 @ 触发：只认 PR 链接的话 @ 它只会回审查用法，所以换到非审查模板时「只认 PR 链接」一律改回 @ 机器人。 */
 export function withTemplate(bot: Bot, template: string): Bot {
   if (template === CODE_REVIEW_TEMPLATE) return { ...bot, template, trigger_mode: "pr_link", skills: [...CODE_REVIEW_SKILLS] };
   if (bot.template === CODE_REVIEW_TEMPLATE) return { ...bot, template, trigger_mode: "mention", skills: [...DEFAULT_SKILLS] };
-  return { ...bot, template };
+  return { ...bot, template, trigger_mode: bot.trigger_mode === "pr_link" ? "mention" : bot.trigger_mode };
 }
 
 const triggerModeName = (m: TriggerMode | undefined) => TRIGGER_MODES.find(([k]) => k === (m ?? "mention"))?.[1] ?? "@ 机器人";

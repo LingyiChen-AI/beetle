@@ -71,6 +71,10 @@ describe("新增机器人向导：代码审查模板", () => {
     // 不涉及代码审查的切换不动技能
     const qa = withTemplate({ ...newBot(), skills: ["code-sync"] }, "qa");
     expect(qa).toMatchObject({ template: "qa", trigger_mode: "mention", skills: ["code-sync"] });
+    // 先点了「群里发 PR 链接」再选自建模板：改回 @ 机器人，不会变成只回审查用法的机器人
+    const custom = withTemplate({ ...newBot(), trigger_mode: "pr_link" }, "freelink-assistant");
+    expect(custom.trigger_mode).toBe("mention");
+    expect(withTemplate({ ...newBot(), trigger_mode: "both" }, "qa").trigger_mode).toBe("both");
   });
 
   test("走完向导：保存的机器人带代码审查默认值，完成页显示触发方式", async () => {
