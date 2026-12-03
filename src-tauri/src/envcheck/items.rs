@@ -210,24 +210,68 @@ fn check_meegle_cli(it: EnvItem, p: &dyn Probe) -> EnvItem {
     }
 }
 
-/// `meegle auth status` 输出 `{"authenticated": true, ...}` 才算已登录。
+/// `meegle auth status` 每次都联网到飞书项目服务器验令牌（meegle 1.0.x 起），输出 JSON：
+/// `{"authenticated": true}` 才算已登录；失败时带 `reason`，退出码 1 = 本地没有令牌 / 令牌被服务器拒绝（真没登录），
+/// 退出码 2 = 连不上服务器（网络、超时、5xx），这时 `authenticated` 也是 false，但不能说没登录。
+/// 开机自启时网络和代理常常还没就绪，以前把退出码 2 当成「未登录」，每次重启都误报、点一下修复（重查）又好了。
+/// 现在连不上时隔几秒重试，仍连不上只给警告、不给「去登录」。
 fn check_meegle_login(it: EnvItem, p: &dyn Probe) -> EnvItem {
     let Some(path) = p.find("meegle") else {
         return set(it, Status::Warn, "需要先安装飞书项目 CLI（项目记录方式选了「建飞书项目工单」才需要）", act(ActionKind::Install, "安装 meegle"));
     };
-    match p.run(&path, &["auth", "status"]) {
-        Ok((0, out)) => {
-            let compact: String = out.chars().filter(|c| !c.is_whitespace()).collect();
-            if compact.contains("\"authenticated\":true") {
-                set(it, Status::Ok, "已登录", None)
-            } else {
-                set(it, Status::Error, "未登录或登录已过期", act(ActionKind::Login, "去登录"))
-            }
+    let mut last = MeegleAuth::Unreachable(String::new());
+    for attempt in 0..MEEGLE_STATUS_ATTEMPTS {
+        if attempt > 0 {
+            p.pause(MEEGLE_RETRY_DELAY);
         }
-        Ok(_) => set(it, Status::Error, "未登录或登录已过期", act(ActionKind::Login, "去登录")),
-        // 超时、跑不起来不等于没登录：只提示稍后重查，不催用户重新登录
-        Err(e) => set(it, Status::Warn, format!("暂时确认不了登录状态（{e}），可能正在刷新登录，稍后点「重新检查」"), None),
+        last = meegle_auth(p.run(&path, &["auth", "status"]));
+        if !matches!(last, MeegleAuth::Unreachable(_)) {
+            break;
+        }
     }
+    match last {
+        MeegleAuth::LoggedIn => set(it, Status::Ok, "已登录", None),
+        MeegleAuth::LoggedOut(reason) => {
+            let detail = if reason.is_empty() { "未登录或登录已过期".to_string() } else { format!("未登录或登录已过期（{reason}）") };
+            set(it, Status::Error, detail, act(ActionKind::Login, "去登录"))
+        }
+        // 连不上、超时、跑不起来都不等于没登录：只提示稍后重查，不催用户重新登录
+        MeegleAuth::Unreachable(reason) => set(
+            it,
+            Status::Warn,
+            format!("暂时连不上飞书项目服务器，确认不了登录状态（{reason}），网络恢复后点「重新检查」"),
+            None,
+        ),
+    }
+}
+
+const MEEGLE_STATUS_ATTEMPTS: usize = 3;
+const MEEGLE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(4);
+
+#[derive(Debug, PartialEq)]
+enum MeegleAuth {
+    LoggedIn,
+    LoggedOut(String),
+    Unreachable(String),
+}
+
+/// 解读一次 `meegle auth status` 的结果。
+fn meegle_auth(run: Result<(i32, String), String>) -> MeegleAuth {
+    let (code, out) = match run {
+        Ok(r) => r,
+        Err(e) => return MeegleAuth::Unreachable(e),
+    };
+    let json: Option<serde_json::Value> = out.find('{').and_then(|i| serde_json::from_str(out[i..].trim()).ok());
+    let authed = json.as_ref().and_then(|v| v.get("authenticated")).and_then(|v| v.as_bool());
+    let reason = json.as_ref().and_then(|v| v.get("reason")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if code == 0 && authed == Some(true) {
+        return MeegleAuth::LoggedIn;
+    }
+    if code == 2 || reason.starts_with("server unreachable") {
+        let r = if reason.is_empty() { format!("退出码 {code}") } else { reason };
+        return MeegleAuth::Unreachable(r.chars().take(160).collect());
+    }
+    MeegleAuth::LoggedOut(reason)
 }
 
 fn check_net_feishu(it: EnvItem, p: &dyn Probe) -> EnvItem {

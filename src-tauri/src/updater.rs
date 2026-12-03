@@ -20,6 +20,45 @@ pub const PROGRESS_EVENT: &str = "update-progress";
 pub const WAITING_EVENT: &str = "update-waiting";
 /// 等任务时多久看一次。
 const WAIT_POLL: Duration = Duration::from_secs(5);
+/// 检查更新连不上时重试几次、每次间隔多久。
+const CHECK_ATTEMPTS: usize = 3;
+const CHECK_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// 检查 / 下载更新用的 updater：带上代理（客户端设置 → 本进程代理环境变量 → Windows 系统代理）。
+/// 开机自启时进程里没有代理环境变量，直连 GitHub 又慢又常握手超时（2026-12-03 实测直连 6～13 秒，
+/// 界面报「检查更新失败：error sending request」），走系统代理 2 秒左右。
+fn updater<R: Runtime>(app: &AppHandle<R>) -> Result<tauri_plugin_updater::Updater, String> {
+    let mut b = app.updater_builder();
+    let configured = crate::store::config::load().ok().and_then(|c| c.proxy);
+    if let Some(url) = crate::platform::sysproxy::agy_proxy(configured).and_then(|p| tauri::Url::parse(&p).ok()) {
+        b = b.proxy(url);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+/// 检查一次是否有新版本；网络失败隔几秒重试，全部失败返回最后一次的错误。
+async fn check_with_retry<R: Runtime>(app: &AppHandle<R>) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    let mut last = String::new();
+    for attempt in 0..CHECK_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(CHECK_RETRY_DELAY).await;
+        }
+        match updater(app)?.check().await {
+            Ok(u) => return Ok(u),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(friendly_error(&last))
+}
+
+/// 网络类错误换成看得懂的说明，原文放括号里。
+fn friendly_error(e: &str) -> String {
+    if e.contains("error sending request") || e.contains("timed out") || e.contains("timeout") {
+        format!("连不上 GitHub（{e}），会自动再查；需要代理的话在「设置 › 代理地址」里填")
+    } else {
+        e.to_string()
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct UpdateStatus {
@@ -70,10 +109,7 @@ fn now_ms() -> i64 {
 /// 检查一次并更新状态；有新版本时发事件。返回最新状态。
 pub async fn check_once<R: Runtime>(app: &AppHandle<R>) -> UpdateStatus {
     let current = app.package_info().version.to_string();
-    let result = match app.updater() {
-        Ok(u) => u.check().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
+    let result = check_with_retry(app).await;
     let status = match result {
         Ok(Some(u)) => UpdateStatus { current, available: Some(u.version.clone()), notes: u.body.clone(), checked_at: Some(now_ms()), error: None },
         Ok(None) => UpdateStatus { current, available: None, notes: None, checked_at: Some(now_ms()), error: None },
@@ -122,10 +158,7 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateStatus, String> {
 /// 下载新版本；有任务在跑就等它们全部结束，再安装并重启客户端。Windows 上安装程序会先结束本进程。
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    let update = app
-        .updater()
-        .map_err(|e| e.to_string())?
-        .check()
+    let update = check_with_retry(&app)
         .await
         .map_err(|e| format!("检查更新失败：{e}"))?
         .ok_or("已经是最新版本")?;
@@ -172,6 +205,13 @@ pub fn install_update_now(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_errors_are_explained() {
+        let e = friendly_error("error sending request for url (https://github.com/x/latest.json)");
+        assert!(e.starts_with("连不上 GitHub") && e.contains("error sending request"), "{e}");
+        assert_eq!(friendly_error("signature mismatch"), "signature mismatch");
+    }
 
     #[test]
     fn interval_is_30_minutes() {

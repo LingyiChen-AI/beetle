@@ -38,8 +38,12 @@ pub const ITEM_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 某一项实际允许的时长：agy 要先读版本、再用 `agy models` 联网判断登录（各自最多 `ITEM_TIMEOUT`），给 3 倍。
 pub fn item_timeout(id: &str, base: Duration) -> Duration {
-    // agy 要联网列模型；meegle 登录令牌快过期时 `auth status` 会先联网刷新令牌，都可能超过 10 秒
-    if id == "agy" || id == "meegle_login" { base * 3 } else { base }
+    // agy 要联网列模型，可能超过 10 秒；meegle 的 `auth status` 每次都联网验令牌，连不上服务器还会重试几次（见 items::check_meegle_login）
+    match id {
+        "agy" => base * 3,
+        "meegle_login" => base * 6,
+        _ => base,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -100,6 +104,10 @@ pub trait Probe: Send + Sync {
     fn tcp_reach(&self, host: &str, port: u16) -> bool;
     fn env_var(&self, key: &str) -> Option<String>;
     fn proxy(&self) -> Option<String>;
+    /// 重试前等一会（测试里不等）。
+    fn pause(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
 }
 
 pub struct SystemProbe;

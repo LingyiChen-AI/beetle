@@ -4,6 +4,8 @@ use crate::skills::SkillInfo;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+type RunResult = Result<(i32, String), String>;
+
 #[derive(Default)]
 struct FakeProbe {
     found: HashMap<String, PathBuf>,
@@ -15,6 +17,8 @@ struct FakeProbe {
     env: HashMap<String, String>,
     proxy: Option<String>,
     delay: Option<Duration>,
+    /// 程序名 → 依次返回的 `run` 结果（用完再用 `runs`）。
+    run_seq: std::sync::Mutex<HashMap<String, Vec<RunResult>>>,
 }
 
 impl FakeProbe {
@@ -40,8 +44,14 @@ impl Probe for FakeProbe {
     }
     fn run(&self, program: &Path, _args: &[&str]) -> Result<(i32, String), String> {
         let name = program.file_stem().unwrap().to_string_lossy().into_owned();
+        if let Some(seq) = self.run_seq.lock().unwrap().get_mut(&name)
+            && !seq.is_empty()
+        {
+            return seq.remove(0);
+        }
         self.runs.get(&name).cloned().unwrap_or(Err("未配置".into()))
     }
+    fn pause(&self, _d: Duration) {}
     fn lark_logged_in(&self) -> Result<(), String> {
         if self.lark_login { Ok(()) } else { Err("未登录".into()) }
     }
@@ -474,7 +484,7 @@ fn meegle_items_warn_when_missing_and_check_login() {
     p.runs.insert("meegle".into(), Err("超过 30 秒未结束，已终止".into()));
     let it = items::check("meegle_login", &p);
     assert_eq!(it.status, Status::Warn);
-    assert!(it.detail.contains("稍后") && it.action.is_none(), "{}", it.detail);
+    assert!(it.detail.contains("重新检查") && it.action.is_none(), "{}", it.detail);
     p.runs.insert("meegle".into(), Ok((0, "{\"authenticated\": false}".into())));
     let it = items::check("meegle_login", &p);
     assert_eq!(it.status, Status::Error);
@@ -484,6 +494,29 @@ fn meegle_items_warn_when_missing_and_check_login() {
         Plan::Terminal { args: vec!["meegle".into(), "auth".into(), "login".into()] }
     );
     assert!(matches!(install::plan_for("meegle_cli", ActionKind::Install, Os::Mac).unwrap(), Plan::Run { ref args, .. } if args.contains(&"@lark-project/meegle".to_string())));
+}
+
+/// 开机时网络 / 代理还没就绪：meegle 回 authenticated=false、退出码 2（连不上服务器），不能判成未登录。
+#[test]
+fn meegle_login_unreachable_retries_and_never_says_logged_out() {
+    const UNREACHABLE: &str = "{\"authenticated\": false, \"host\": \"project.feishu.cn\", \"reason\": \"server unreachable: dial tcp: connectex\"}";
+    const OK: &str = "{\"authenticated\": true, \"host\": \"project.feishu.cn\"}";
+    let mut p = FakeProbe::default().with("meegle", "/npm/meegle", "1.0.28");
+    // 前两次连不上，第三次连上：已登录
+    p.run_seq.lock().unwrap().insert("meegle".into(), vec![Ok((2, UNREACHABLE.into())), Ok((2, UNREACHABLE.into()))]);
+    p.runs.insert("meegle".into(), Ok((0, OK.into())));
+    assert_eq!(items::check("meegle_login", &p).status, Status::Ok);
+    // 一直连不上：警告，不给「去登录」
+    p.runs.insert("meegle".into(), Ok((2, UNREACHABLE.into())));
+    let it = items::check("meegle_login", &p);
+    assert_eq!(it.status, Status::Warn, "{}", it.detail);
+    assert!(it.action.is_none() && it.detail.contains("连不上") && it.detail.contains("server unreachable"), "{}", it.detail);
+    // 退出码 1、令牌被拒：才是真没登录，带上原因
+    p.runs.insert("meegle".into(), Ok((1, "{\"authenticated\": false, \"reason\": \"token rejected by server\"}".into())));
+    let it = items::check("meegle_login", &p);
+    assert_eq!(it.status, Status::Error);
+    assert!(it.detail.contains("token rejected by server"), "{}", it.detail);
+    assert_eq!(it.action.unwrap().kind, ActionKind::Login);
 }
 
 #[test]
@@ -511,7 +544,7 @@ fn meegle_required_only_when_a_bot_project_creates_work_items() {
 fn agy_item_gets_longer_timeout() {
     let base = std::time::Duration::from_secs(10);
     assert_eq!(item_timeout("agy", base), std::time::Duration::from_secs(30));
-    assert_eq!(item_timeout("meegle_login", base), std::time::Duration::from_secs(30), "meegle 可能在刷新登录令牌");
+    assert_eq!(item_timeout("meegle_login", base), std::time::Duration::from_secs(60), "meegle 连不上服务器会重试");
     for id in ["claude", "codex", "node", "lark_login"] {
         assert_eq!(item_timeout(id, base), base, "{id}");
     }
