@@ -171,7 +171,7 @@
   .tk-key { color: var(--info-fg); }
 
   /* Markdown 预览 */
-  .md-view { padding: 18px 26px 28px; max-width: 860px; min-width: 0; line-height: 1.75; color: var(--fg-soft); font-size: 13px; overflow-wrap: break-word; }
+  .md-view { padding: 18px 26px 28px; min-width: 0; line-height: 1.75; color: var(--fg-soft); font-size: 13px; overflow-wrap: break-word; }
   /* 行内代码：优先在 <wbr>（分隔符后）换行，保持片段完整；只有单段超过整行宽度才从中间断。
      box-decoration-break 让跨行的代码两段都带圆角背景，不像被截断。 */
   .md-view :not(pre) > code { white-space: normal; word-break: normal; overflow-wrap: break-word; -webkit-box-decoration-break: clone; box-decoration-break: clone; }

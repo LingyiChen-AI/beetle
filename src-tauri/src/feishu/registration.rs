@@ -55,17 +55,24 @@ pub struct RegisteredApp {
     bot_name: Option<String>,
 }
 
-fn creation_url(code: &str) -> Url {
+/// 群里不 @ 也要收到的消息（认 PR 链接的机器人）才申请「获取群组中所有消息」：这是敏感权限，只 @ 触发的机器人不申请。
+pub const GROUP_MSG_SCOPE: &str = "im:message.group_msg";
+
+fn creation_url(code: &str, group_msg: bool) -> Url {
     let mut url = Url::parse(CREATE_PAGE).expect("static Feishu URL");
+    let mut scopes = vec![
+        "im:message.p2p_msg:readonly",
+        "im:message.group_at_msg:readonly",
+        "im:message:send_as_bot",
+        "im:message.reactions:write_only",
+        "cardkit:card:write",
+    ];
+    if group_msg {
+        scopes.push(GROUP_MSG_SCOPE);
+    }
     let addons = serde_json::json!({
         "preset": false,
-        "scopes": { "tenant": [
-            "im:message.p2p_msg:readonly",
-            "im:message.group_at_msg:readonly",
-            "im:message:send_as_bot",
-            "im:message.reactions:write_only",
-            "cardkit:card:write"
-        ] },
+        "scopes": { "tenant": scopes },
         "events": { "items": { "tenant": ["im.message.receive_v1"] } }
     });
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -95,7 +102,7 @@ async fn request(
     response.json().await.map_err(|_| "create_failed")
 }
 
-async fn create(attempt: Uuid, on_url: Channel<String>) -> Result<RegisteredApp, &'static str> {
+async fn create(attempt: Uuid, group_msg: bool, on_url: Channel<String>) -> Result<RegisteredApp, &'static str> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
@@ -129,7 +136,7 @@ async fn create(attempt: Uuid, on_url: Channel<String>) -> Result<RegisteredApp,
         return Err("create_cancelled");
     }
     on_url
-        .send(creation_url(&user_code).to_string())
+        .send(creation_url(&user_code, group_msg).to_string())
         .map_err(|_| "create_cancelled")?;
 
     loop {
@@ -212,6 +219,7 @@ async fn create(attempt: Uuid, on_url: Channel<String>) -> Result<RegisteredApp,
 #[tauri::command]
 pub async fn feishu_create_app(
     attempt: String,
+    group_msg: Option<bool>,
     on_url: Channel<String>,
 ) -> Result<RegisteredApp, String> {
     let id = Uuid::parse_str(&attempt).map_err(|_| "create_failed")?;
@@ -222,7 +230,7 @@ pub async fn feishu_create_app(
         }
         state.active = Some(id);
     }
-    let result = create(id, on_url).await;
+    let result = create(id, group_msg.unwrap_or(false), on_url).await;
     let mut state = STATE.lock().unwrap();
     if state.active == Some(id) {
         state.active = None;
@@ -269,7 +277,7 @@ mod tests {
 
     #[test]
     fn encodes_the_user_code_without_allowing_a_redirect() {
-        let url = creation_url("x&redirect=https://example.test");
+        let url = creation_url("x&redirect=https://example.test", false);
         assert_eq!(url.host_str(), Some("open.feishu.cn"));
         let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(params["user_code"], "x&redirect=https://example.test");
@@ -282,5 +290,21 @@ mod tests {
             addons["events"]["items"]["tenant"][0],
             "im.message.receive_v1"
         );
+    }
+
+    fn scopes(group_msg: bool) -> Vec<String> {
+        let url = creation_url("x", group_msg);
+        let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        let compressed = URL_SAFE_NO_PAD.decode(&params["addons"]).unwrap();
+        let addons: serde_json::Value =
+            serde_json::from_reader(flate2::read::GzDecoder::new(compressed.as_slice())).unwrap();
+        addons["scopes"]["tenant"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn only_pr_link_bots_ask_for_all_group_messages() {
+        assert!(!scopes(false).iter().any(|s| s == GROUP_MSG_SCOPE));
+        assert!(scopes(true).iter().any(|s| s == GROUP_MSG_SCOPE));
+        assert!(scopes(true).iter().any(|s| s == "im:message.group_at_msg:readonly"));
     }
 }

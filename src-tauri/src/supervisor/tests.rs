@@ -1029,6 +1029,42 @@ async fn pr_link_triggers_review_card_and_saves_state() {
     assert!(h.run_for("om_3").is_none() && t.replies_to("om_3").is_empty());
 }
 
+/// 引用一条 PR 链接消息再 @ 审查机器人（本条只有 @）：读被引用的消息，按里面的 PR 链接审查，不回用法提示。
+#[tokio::test]
+async fn mention_quoting_pr_link_reviews_quoted_pr() {
+    let lark = FakeLark { quoted: Some(format!("{REVIEW_PR}
+")), ..FakeLark::default() };
+    let h = harness_with(
+        cfg_with(vec![review_bot("b1")]),
+        |dir| Some(fake_agent::make(dir, Mode::Replay { fixture: &fixture_path("claude-review.jsonl"), code: 0 })),
+        lark,
+    );
+    let t = start_connected(&h, "b1").await;
+    let mut m = pr_message("om_q", "");
+    m.mentions_bot = true;
+    m.parent_id = Some("om_link".into());
+    t.msg(m);
+    until("发出审查卡片", || !t.cards.lock().unwrap().is_empty()).await;
+    assert_eq!(t.cards.lock().unwrap()[0].0, "om_q");
+    assert!(t.replies_to("om_q").is_empty(), "不回用法提示");
+    until("记录已回复", || h.run_for("om_q").is_some_and(|r| r.status == RunStatus::Replied)).await;
+}
+
+/// 引用的消息里没有 PR 链接：照旧回用法提示。
+#[tokio::test]
+async fn mention_quoting_plain_message_replies_hint() {
+    let lark = FakeLark { quoted: Some("今天发版吗".into()), ..FakeLark::default() };
+    let h = harness_with(cfg_with(vec![review_bot("b1")]), |_| None, lark);
+    let t = start_connected(&h, "b1").await;
+    let mut m = pr_message("om_q", "");
+    m.mentions_bot = true;
+    m.parent_id = Some("om_chat".into());
+    t.msg(m);
+    until("回复用法提示", || !t.replies_to("om_q").is_empty()).await;
+    assert_eq!(t.replies_to("om_q"), vec![copy::PR_LINK_HINT.to_string()]);
+    assert!(h.run_for("om_q").is_none());
+}
+
 /// 卡片里所有文字块（markdown、底注、按钮链接）拼在一起，方便断言。
 fn card_text(card: &serde_json::Value) -> String {
     card["elements"]

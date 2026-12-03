@@ -132,7 +132,7 @@ export default function NewBotWizard({
     setScanUrl(null);
     setCopied(false);
     try {
-      const app = await createFeishuApp(id, setScanUrl);
+      const app = await createFeishuApp(id, setScanUrl, (form.trigger_mode ?? "mention") !== "mention");
       setForm((f) => ({ ...f, app_id: app.appId, name: f.name || app.botName || "" }));
       setAttempt(id);
       setScanned(true);

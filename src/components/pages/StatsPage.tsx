@@ -310,7 +310,7 @@ export default function StatsPage({ views }: { views: BotView[] }) {
         }
       />
       <div className="scroll flex-1" style={{ padding: "16px 24px 24px" }}>
-        <div className="grid" style={{ gap: 12, maxWidth: 1280 }}>
+        <div className="grid" style={{ gap: 12 }}>
           {error && (
             <div className="alert-err" role="alert">
               读取统计失败：{error}

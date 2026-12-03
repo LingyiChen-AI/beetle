@@ -162,11 +162,11 @@ export default function ConfigTab({
   return (
     <div className="scroll flex-1" style={{ padding: "18px 24px" }}>
       {error && (
-        <div className="alert-err" role="alert" style={{ marginBottom: 12, maxWidth: 900 }}>
+        <div className="alert-err" role="alert" style={{ marginBottom: 12 }}>
           {error}
         </div>
       )}
-      <div className="grid grid-cols-2" style={{ gap: 12, maxWidth: 900 }}>
+      <div className="grid grid-cols-2" style={{ gap: 12 }}>
         <div className="card grid" style={{ padding: 16, gap: 14, alignContent: "start" }}>
           <div style={{ fontWeight: 600 }}>基本信息</div>
           <div>
@@ -238,7 +238,19 @@ export default function ConfigTab({
             </div>
             {(form.trigger_mode ?? "mention") !== "mention" && (
               <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 5 }}>
-                群里任何消息带 Gitee / GitHub 的 PR 链接就会审查，同一 PR 10 分钟内不重复审；需要飞书应用开通「获取群组中所有消息」权限
+                群里任何消息带 Gitee / GitHub 的 PR 链接就会审查，同一 PR 10 分钟内不重复审；需要飞书应用开通「获取群组中所有消息」权限并发布版本，否则不 @ 的消息收不到
+                {form.app_id && (
+                  <>
+                    {" · "}
+                    <button
+                      type="button"
+                      className="lnk"
+                      onClick={() => void openUrl(`https://open.feishu.cn/app/${form.app_id}/auth?q=im:message.group_msg&op_from=openapi&token_type=tenant`)}
+                    >
+                      去开通
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -332,7 +344,7 @@ export default function ConfigTab({
           </button>
         </div>
       </div>
-      <div className="flex justify-end" style={{ marginTop: 14, maxWidth: 900 }}>
+      <div className="flex justify-end" style={{ marginTop: 14 }}>
         <button type="button" className="btn btn-pri tr" disabled={saving} onClick={() => void save()}>
           <Save />
           保存

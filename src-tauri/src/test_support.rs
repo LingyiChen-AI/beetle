@@ -32,6 +32,8 @@ pub struct FakeLark {
     pub docs: Mutex<Vec<String>>,
     /// 查过姓名的用户 id（按 union_id 查）。
     pub user_lookups: Mutex<Vec<String>>,
+    /// 被引用消息的内容；None 时返回「内容-<message_id>」。
+    pub quoted: Option<String>,
 }
 
 impl Default for FakeLark {
@@ -42,6 +44,7 @@ impl Default for FakeLark {
             doc_url: Ok("https://x.feishu.cn/docx/new_doc".into()),
             docs: Mutex::new(Vec::new()),
             user_lookups: Mutex::new(Vec::new()),
+            quoted: None,
         }
     }
 }
@@ -58,7 +61,7 @@ impl crate::feishu::lark_cli::LarkOps for FakeLark {
         Ok(format!("姓名-{union_id}"))
     }
     fn message_text(&self, message_id: &str) -> Result<String, String> {
-        Ok(format!("内容-{message_id}"))
+        Ok(self.quoted.clone().unwrap_or_else(|| format!("内容-{message_id}")))
     }
     fn create_doc(&self, title: &str) -> Result<String, String> {
         self.docs.lock().unwrap().push(title.to_string());

@@ -189,7 +189,7 @@ export default function SettingsPage({ onOpenOnboarding }: { onOpenOnboarding?: 
     <>
       <PageHead title="设置" sub="客户端级配置，对所有机器人生效" />
       <div className="scroll flex-1" style={{ padding: "16px 24px" }}>
-        <div className="grid" style={{ maxWidth: 820, gap: 12 }}>
+        <div className="grid" style={{ gap: 12 }}>
           <div className="grp-t">外观</div>
           <div className="card">
             <SettingRow

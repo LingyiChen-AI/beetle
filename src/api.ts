@@ -396,13 +396,14 @@ export const getAutostart = () => invoke<boolean>("get_autostart");
 export const setAutostart = (on: boolean) => invoke<void>("set_autostart", { on });
 
 /** 扫码创建飞书应用：`onUrl` 收到授权页地址（让用户用飞书扫码 / 打开）。 */
-export function createFeishuApp(attempt: string, onUrl: (url: string) => void): Promise<RegisteredApp> {
+/** `groupMsg`：认 PR 链接的机器人群里不 @ 也要收消息，建应用时多申请「获取群组中所有消息」权限。 */
+export function createFeishuApp(attempt: string, onUrl: (url: string) => void, groupMsg = false): Promise<RegisteredApp> {
   if (import.meta.env.DEV && isDevMock()) {
     return import("./mock/devMock").then((m) => m.mockCreateFeishuApp(onUrl));
   }
   const channel = new Channel<string>();
   channel.onmessage = onUrl;
-  return invoke<RegisteredApp>("feishu_create_app", { attempt, onUrl: channel });
+  return invoke<RegisteredApp>("feishu_create_app", { attempt, groupMsg, onUrl: channel });
 }
 export const cancelCreateFeishuApp = (attempt: string) => invoke<void>("feishu_cancel_create_app", { attempt });
 

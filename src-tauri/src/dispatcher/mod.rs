@@ -153,6 +153,26 @@ pub fn decide_all(
     }
 }
 
+/// 认 PR 链接的机器人在群里被 @、本条没带 PR 链接、又是引用回复（例如引用一条 PR 链接再 @ 机器人）：
+/// 要先读出被引用的那条消息，从里面找 PR 链接（见 `append_quoted_prs`），再交给 `decide_all`。
+pub fn wants_quoted_prs(msg: &IncomingMessage, bot: &Bot) -> bool {
+    msg.is_group
+        && msg.mentions_bot
+        && bot.trigger_mode.accepts_pr_link()
+        && msg.parent_id.is_some()
+        && pr_link::find_pr_links(&msg.text).is_empty()
+}
+
+/// 把被引用消息里的 PR 链接接到本条文本后面（只接链接，不带被引用消息的其它内容）；没有链接返回 false。
+pub fn append_quoted_prs(msg: &mut IncomingMessage, quoted: &str) -> bool {
+    let links = pr_link::find_pr_links(quoted);
+    for pr in &links {
+        msg.text.push(' ');
+        msg.text.push_str(&pr.url());
+    }
+    !links.is_empty()
+}
+
 /// 用户回复的是这个机器人之前的某条回复时续聊，但必须同时满足：
 /// - 该会话用的引擎与机器人当前引擎一致（引擎换过则开新会话）；
 /// - 本次发送人的 union_id 与当时触发人的 union_id 相同（任一方未知都不续）。否则开新会话：
@@ -520,6 +540,34 @@ mod tests {
 
     const PR1: &str = "https://gitee.com/example/demo-service/pulls/29";
     const PR2: &str = "https://github.com/example/demo/pull/7";
+
+    #[test]
+    fn quoted_pr_links_only_for_pr_bots_mentioned_in_reply_without_link() {
+        use crate::store::config::TriggerMode;
+        let pr = pr_bot(TriggerMode::PrLink, Trigger::All);
+        let mut m = msg("om_q", "oc_a", "ou_x");
+        m.mentions_bot = true;
+        m.text = " ".into();
+        assert!(!wants_quoted_prs(&m, &pr), "不是引用回复");
+        m.parent_id = Some("om_p".into());
+        assert!(wants_quoted_prs(&m, &pr));
+        assert!(!wants_quoted_prs(&m, &pr_bot(TriggerMode::Mention, Trigger::All)), "只认 @ 的机器人不读");
+        let mut with_link = m.clone();
+        with_link.text = "https://gitee.com/o/r/pulls/1".into();
+        assert!(!wants_quoted_prs(&with_link, &pr), "本条已带链接");
+        let mut unmentioned = m.clone();
+        unmentioned.mentions_bot = false;
+        assert!(!wants_quoted_prs(&unmentioned, &pr));
+
+        assert!(!append_quoted_prs(&mut m, "今天发版吗"));
+        assert!(append_quoted_prs(&mut m, "看下 https://gitee.com/o/r/pulls/7/files 谢谢"));
+        assert_eq!(pr_link::find_pr_links(&m.text).len(), 1);
+        let mut seen = Dedupe::new(100);
+        match decide_all(&m, &pr, None, &mut seen, &mut PrDedupe::new()).as_slice() {
+            [Decision::Run(job)] => assert_eq!(job.pr.as_ref().map(|p| p.url()), Some("https://gitee.com/o/r/pulls/7".to_string())),
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn trigger_mode_mention_ignores_unmentioned_pr_links() {

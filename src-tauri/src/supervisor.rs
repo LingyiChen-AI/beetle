@@ -23,7 +23,7 @@ use crate::agent::{AgentEngine, PromptContext, claude::Claude, codex::Codex};
 use crate::dispatcher::queue::{Executor, Queue};
 use crate::dispatcher::pr_link::{self, PrDedupe, PrRef};
 use crate::pr_comment::CommentOutcome;
-use crate::dispatcher::{AgentNoticeThrottle, Decision, Dedupe, Job, attach_resume, copy, decide_all};
+use crate::dispatcher::{AgentNoticeThrottle, Decision, Dedupe, Job, append_quoted_prs, attach_resume, copy, decide_all, wants_quoted_prs};
 use crate::feishu::lark_cli::{LarkOps, SystemLark};
 use crate::feishu::transport::{self, Client, Config, IncomingMessage, Status};
 use crate::onboard;
@@ -655,6 +655,33 @@ impl Inner {
             log(format!("机器人 {} 已不在配置里，忽略消息 {}", shared.bot_id, msg.message_id));
             return;
         };
+        // 引用一条 PR 链接再 @ 审查机器人：先读被引用的消息（要走 lark-cli，放后台），把里面的 PR 链接接上再分发
+        if wants_quoted_prs(&msg, &bot) {
+            let (inner, shared, queue, lark) = (self.clone(), shared.clone(), queue.clone(), self.deps.lark.clone());
+            let parent = msg.parent_id.clone().unwrap_or_default();
+            self.rt.spawn(async move {
+                let p = parent.clone();
+                let quoted = tokio::task::spawn_blocking(move || lark.message_text(&p)).await;
+                let mut msg = msg;
+                match quoted {
+                    Ok(Ok(text)) => {
+                        if append_quoted_prs(&mut msg, &text) {
+                            log(format!("消息 {} 引用的消息 {parent} 里有 PR 链接，按 PR 链接审查", msg.message_id));
+                        }
+                    }
+                    Ok(Err(e)) => log(format!("取被引用消息 {parent} 失败：{e}")),
+                    Err(_) => log(format!("取被引用消息 {parent} 的任务异常中断")),
+                }
+                inner.dispatch(&shared, &queue, &bot, msg);
+            });
+            return;
+        }
+        self.dispatch(shared, queue, &bot, msg);
+    }
+
+    /// 判断并入队（`on_message` 的后半段；引用 PR 链接的消息在读完被引用消息后从后台任务里调用）。
+    fn dispatch(self: &Arc<Self>, shared: &Arc<BotShared>, queue: &Queue, bot: &Bot, msg: IncomingMessage) {
+        let bot = bot.clone();
         let owner = lock(&self.owner).clone();
         let decisions = {
             let mut seen = lock(&shared.dedupe);
