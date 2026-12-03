@@ -157,6 +157,8 @@ pub fn record_desc(p: &Project) -> String {
                 let judge: Vec<String> = m
                     .ai_fields
                     .iter()
+                    // 自动选的关联字段（最小 / 最新版本）由建单脚本现查决定，不让 AI 判断
+                    .filter(|f| f.pick.is_empty())
                     .map(|f| {
                         let base = if f.field_name.is_empty() { &f.field_key } else { &f.field_name };
                         let name = if f.optional { format!("{base}[选填]") } else { base.clone() };
@@ -172,6 +174,24 @@ pub fn record_desc(p: &Project) -> String {
                 let mut extra = String::new();
                 if !judge.is_empty() {
                     extra += &format!("；建单时按问题判断：{}", judge.join("、"));
+                }
+                let auto: Vec<String> = m
+                    .ai_fields
+                    .iter()
+                    .filter(|f| !f.pick.is_empty())
+                    .map(|f| {
+                        let base = if f.field_name.is_empty() { &f.field_key } else { &f.field_name };
+                        format!("{base}（{}）", if f.pick == "min" { "最小版本" } else { "最新版本" })
+                    })
+                    .collect();
+                if !auto.is_empty() {
+                    extra += &format!("；自动填、不用传：{}", auto.join("、"));
+                }
+                if !m.title_format.trim().is_empty() {
+                    extra += &format!(
+                        "；工单标题会按「{}」自动生成，报告的 ## 标题只写缺陷简要说明，不要自己加【】前缀",
+                        one_line(m.title_format.trim())
+                    );
                 }
                 if judge_priority(m) {
                     extra += &format!("；优先级规则：{}", one_line(m.priority_rule_or_default()));
@@ -412,6 +432,19 @@ mod tests {
         assert!(is_related_field("workitem_related_multi_select") && !is_related_field("select"));
         p.meegle.as_mut().unwrap().ai_fields.last_mut().unwrap().optional = true;
         assert!(record_desc(&p).contains("工单发现版本[选填]（关联工作项"));
+        // 自动选最小版本：不让 AI 判断，只告诉它会自动填；标题格式写明由脚本生成
+        {
+            let m = p.meegle.as_mut().unwrap();
+            let f = m.ai_fields.last_mut().unwrap();
+            f.optional = false;
+            f.pick = "min".into();
+            m.title_format = "【用户反馈缺陷】【{工单发现版本}】【{平台}】{标题}".into();
+        }
+        let desc = record_desc(&p);
+        assert!(!desc.contains("工单发现版本（关联工作项"), "{desc}");
+        assert!(desc.contains("自动填、不用传：工单发现版本（最小版本）"), "{desc}");
+        assert!(desc.contains("工单标题会按「【用户反馈缺陷】【{工单发现版本}】【{平台}】{标题}」自动生成"), "{desc}");
+        p.meegle.as_mut().unwrap().title_format.clear();
         p.meegle.as_mut().unwrap().ai_fields.pop();
         {
             let m = p.meegle.as_mut().unwrap();

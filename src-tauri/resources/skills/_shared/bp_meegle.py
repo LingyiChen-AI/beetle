@@ -167,8 +167,14 @@ class Client:
             rpk, rwt = rel.get("project_key") or pk, rel.get("work_item_type")
             if not rwt:
                 continue
-            mql = f"SELECT `工作项id`, `名称` FROM `{rpk}`.`{rwt}` LIMIT {RELATED_LIMIT}"
-            q = self.run(["workitem", "query", "--project-key", rpk, "--mql", mql])
+            # 带上状态：已结束 / 已关闭的版本飞书界面里选不到，这里也排除（见 _closed）；没有状态字段的类型退回只查名称
+            try:
+                q = self.run(["workitem", "query", "--project-key", rpk, "--mql",
+                              f"SELECT `工作项id`, `名称`, `状态` FROM `{rpk}`.`{rwt}` LIMIT {RELATED_LIMIT}"])
+            except MeegleError:
+                q = self.run(["workitem", "query", "--project-key", rpk, "--mql",
+                              f"SELECT `工作项id`, `名称` FROM `{rpk}`.`{rwt}` LIMIT {RELATED_LIMIT}"])
+            items = []
             for rows in (q.get("data") or {}).values():
                 for row in rows or []:
                     item = {}
@@ -178,8 +184,12 @@ class Client:
                             item["id"] = int(v["long_value"])
                         elif f.get("key") == "name" and v.get("string_value"):
                             item["name"] = v["string_value"]
+                        elif f.get("key") == "work_item_status":
+                            item["closed"] = any(_closed(x) for x in v.get("key_label_value_list") or [])
                     if item.get("id") and item.get("name"):
-                        out.append(item)
+                        items.append(item)
+            open_items = [i for i in items if not i.get("closed")]
+            out.extend({"id": i["id"], "name": i["name"]} for i in (open_items or items))
         return out
 
     def create(self, pk, wt, fields):
@@ -192,6 +202,15 @@ class Client:
 
     def comment(self, pk, wid, content):
         self.run(["comment", "add", "--project-key", pk, "--work-item-id", wid, "--content", content])
+
+
+_CLOSED_KEYS = {"finished", "closed", "done", "terminated", "archived"}
+_CLOSED_LABELS = {"已结束", "已关闭", "已完成", "已终止", "已归档"}
+
+
+def _closed(status):
+    """关联工作项（版本）的状态是否已结束：飞书界面下拉里不列这些，建单也不该选。"""
+    return str(status.get("key") or "").strip().lower() in _CLOSED_KEYS or str(status.get("label") or "").strip() in _CLOSED_LABELS
 
 
 def parse_field_args(items):
@@ -233,26 +252,42 @@ def match_related(cands, raw):
     return next((c for c in cands if _norm_name(c["name"]) == w or str(c["id"]) == w), None)
 
 
-def resolve_related_fields(client, cfg, given, notes):
-    """AI 判断的关联工作项字段：现查可选工作项，按名称换成 id；没给值或对不上时填最新的一个（按名称里的版本号），并记一条说明。"""
+def _pick(f):
+    """关联工作项字段的自动选法：min = 最小版本（线上版本），max = 最新版本，空 = AI 判断。"""
+    p = (f.get("pick") or "").strip()
+    return p if p in ("min", "max") else ""
+
+
+def resolve_related_fields(client, cfg, given, notes, labels=None):
+    """关联工作项字段：现查可选工作项，换成 id。
+    配了自动选（pick=min / max）的直接按名称里的版本号取最小 / 最新，不看 AI 给的值；
+    AI 判断的按名称匹配，没给值或对不上时填最新的一个，并记一条说明。选中的名称写进 labels（标题格式用）。"""
     values = {}
+    labels = labels if labels is not None else {}
     pk, wt = cfg["project_key"], cfg.get("work_item_type") or "issue"
     for f in cfg.get("ai_fields") or []:
         if not is_related(f.get("field_type")):
             continue
         key, name = f.get("field_key"), f.get("field_name") or f.get("field_key")
-        raw = given.get(name, given.get(key))
-        if raw is None and f.get("optional"):
+        pick = _pick(f)
+        raw = None if pick else given.get(name, given.get(key))
+        if raw is None and not pick and f.get("optional"):
             continue  # 手动加的非必填字段：没给值就不填
         cands = client.related_candidates(pk, wt, key)
         if not cands:
             raise MeegleError(f"「{name}」要关联的工作项在飞书项目里一个都没有，请先在飞书项目里建好再建单", EXIT_USAGE)
-        hit = match_related(cands, raw)
-        if not hit:
+        if pick == "min":
+            hit = min(cands, key=_version_key)
+        elif pick == "max":
             hit = max(cands, key=_version_key)
-            why = "没有给值" if raw is None else f"填的「{raw}」在飞书项目里没有"
-            notes.append(f"「{name}」{why}，先填了最新的 {hit['name']}，请人工核对")
+        else:
+            hit = match_related(cands, raw)
+            if not hit:
+                hit = max(cands, key=_version_key)
+                why = "没有给值" if raw is None else f"填的「{raw}」在飞书项目里没有"
+                notes.append(f"「{name}」{why}，先填了最新的 {hit['name']}，请人工核对")
         values[key] = _related_value([hit["id"]], f.get("field_type"))
+        labels[name] = hit["name"]
     return values
 
 
@@ -278,7 +313,7 @@ def _fixed_value(f):
     return _related_value(ids, f.get("field_type"))
 
 
-def resolve_ai_fields(cfg, given):
+def resolve_ai_fields(cfg, given, labels=None):
     """AI 判断的字段：按字段名 / key 取机器人给的值，换成选项 id；没给的用默认值；都没有的列进错误。
     关联工作项类字段不在这里处理（要联网现查，见 `resolve_related_fields`）。"""
     values, problems = {}, []
@@ -293,17 +328,24 @@ def resolve_ai_fields(cfg, given):
                 continue  # 手动加的非必填字段：没给值就不填
             if f.get("fallback"):
                 values[key] = json.dumps([f["fallback"]]) if _is_multi(f.get("field_type")) else f["fallback"]
+                if labels is not None:
+                    labels[name] = next((o["name"] for o in opts if str(o["id"]) == str(f["fallback"])), str(f["fallback"]))
             else:
                 problems.append(f"{name} 没有给值（可选：{'/'.join(o['name'] for o in opts) or '任意文字'}）")
             continue
         if not opts:
             values[key] = raw
+            if labels is not None:
+                labels[name] = raw
             continue
         hit = next((o for o in opts if raw.lower() in (o["name"].lower(), str(o["id"]).lower())), None)
         if not hit:
             problems.append(f"{name}={raw} 不是可选项（可选：{'/'.join(o['name'] for o in opts)}）")
             continue
         values[key] = json.dumps([hit["id"]]) if _is_multi(f.get("field_type")) else hit["id"]
+        if labels is not None:
+            labels[name] = hit["name"]
+    # 自动选的字段 AI 传了也不算错（不用它的值）
     unknown = [k for k in given if not any(k in (f.get("field_name"), f.get("field_key")) for f in cfg.get("ai_fields") or [])]
     if unknown:
         problems.append(f"这些字段不需要传：{'、'.join(unknown)}")
@@ -335,6 +377,22 @@ def pick_assignee(cfg, wanted):
     if default:
         return default, f"指定的处理人「{w}」不在候选名单（{names}），已改派给默认处理人 {default.get('name')}"
     return None, f"指定的处理人「{w}」不在候选名单（{names}），没有默认处理人，未指派"
+
+
+_LEADING_TAGS = re.compile(r"^(\s*【[^】]*】)+\s*")
+_PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
+
+
+def format_title(cfg, title, labels):
+    """按 `title_format` 生成工单标题：`{标题}` 换成报告标题，`{字段名}` 换成这张单实际填的值（选项名 / 关联工作项名称 / 固定字段的名称）。
+    报告标题开头已经带的【…】前缀先去掉，免得重复；值为空的【】整段去掉。没配格式就原样返回。"""
+    fmt = (cfg.get("title_format") or "").strip()
+    if not fmt:
+        return title
+    plain = _LEADING_TAGS.sub("", title).strip() or title.strip()
+    vals = {**{(f.get("field_name") or f.get("field_key")): (f.get("label") or str(f.get("value") or "")) for f in cfg.get("fields") or []}, **labels}
+    out = _PLACEHOLDER.sub(lambda m: plain if m.group(1).strip() == "标题" else str(vals.get(m.group(1).strip(), "")), fmt)
+    return re.sub(r"【\s*】", "", out).strip()
 
 
 def build_fields(cfg, title, body, me_key, required, role_ids, given=None, assignee=None, related=None):
@@ -380,18 +438,25 @@ def detail_url(host, cfg, wid):
 
 
 def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None, notes=None):
-    """同名工单存在 → 追加评论；否则新建。返回 ("created" | "commented", url)。"""
+    """同名工单存在 → 追加评论；否则新建。返回 ("created" | "commented", url)。
+    配了标题格式时先定字段值（关联工作项要现查），再按格式生成标题，查同名也按最终标题查。"""
     pk, wt = cfg["project_key"], cfg.get("work_item_type") or "issue"
     host = client.host()
-    resolve_ai_fields(cfg, given or {})  # 先校验 --field，追加评论前也别放过写错的参数
+    labels = {}
+    resolve_ai_fields(cfg, given or {}, labels)  # 先校验 --field，追加评论前也别放过写错的参数
+    notes = notes if notes is not None else []
+    rel_notes = []
+    related = None
+    if (cfg.get("title_format") or "").strip():
+        related = resolve_related_fields(client, cfg, given or {}, rel_notes, labels)
+        title = format_title(cfg, title, labels)
     existing = client.find_same_name(pk, wt, title)
     if existing:
         client.comment(pk, existing, f"{body}\n\n---\n再次复现：{(now or datetime.now()):%Y-%m-%d %H:%M}")
         return "commented", detail_url(host, cfg, existing)
     me_key = client.me()
-    notes = notes if notes is not None else []
-    rel_notes = []
-    related = resolve_related_fields(client, cfg, given or {}, rel_notes)
+    if related is None:
+        related = resolve_related_fields(client, cfg, given or {}, rel_notes, labels)
     if rel_notes:
         notes.extend(rel_notes)
         body = body + "\n\n---\n" + "\n".join(f"注意：{n}" for n in rel_notes)
@@ -409,6 +474,14 @@ def _plan_choices(f, related):
             return "/".join(names) + "（关联工作项，填名称；对不上时填最新的）"
         return "关联工作项名称，建单时现查换成 id，对不上时填最新的"
     return "/".join(o["name"] for o in f.get("options") or []) or "文字"
+
+
+def _auto_pick_name(f, related):
+    """--plan 里自动选的字段现在会选到哪个（related 里的名称按版本号从新到旧）。"""
+    names = (related or {}).get(f.get("field_key")) or []
+    if not names:
+        return ""
+    return names[-1] if _pick(f) == "min" else names[0]
 
 
 def _plan_field(f, related):
@@ -446,11 +519,18 @@ def describe_plan(name, project, related=None):
     role = (cfg.get("role") or {}).get("role_name") or "—"
     fields = "、".join(f"{f.get('field_name') or f.get('field_key')}={f.get('label') or f.get('value')}" for f in cfg.get("fields") or [])
     judge = "；".join(
-        _plan_field(f, related) for f in cfg.get("ai_fields") or [])
+        _plan_field(f, related) for f in cfg.get("ai_fields") or [] if not _pick(f))
+    auto = "、".join(
+        f"{f.get('field_name') or f.get('field_key')}（{'最小版本' if _pick(f) == 'min' else '最新版本'}"
+        + (f"，当前 {_auto_pick_name(f, related)}" if _auto_pick_name(f, related) else "") + "）"
+        for f in cfg.get("ai_fields") or [] if _pick(f))
+    title_fmt = (cfg.get("title_format") or "").strip()
     return (f"项目 {name}：飞书项目空间 {cfg.get('space_name') or cfg['project_key']}，"
             f"类型 {cfg.get('work_item_type_name') or cfg.get('work_item_type') or 'issue'}，处理人 {who}（{role}）"
             + (f"，固定字段 {fields}" if fields else "")
             + (f"。建单时按问题判断并传：{judge}" if judge else "")
+            + (f"。自动填、不用传：{auto}" if auto else "")
+            + (f"。工单标题按「{title_fmt}」自动生成，报告的 ## 标题只写缺陷简要说明，不要自己加【】前缀" if title_fmt else "")
             + (f"。分派规则：{cfg['assign_rule'].strip()}（选好用 --assignee 姓名 传）" if (cfg.get("assign_rule") or "").strip() and len(cands) > 1 else "")
             + (f"。优先级规则：{cfg['priority_rule'].strip()}" if (cfg.get("priority_rule") or "").strip() else ""))
 

@@ -233,6 +233,9 @@ pub struct MeegleTarget {
     pub priority_rule: String,
     #[serde(default)]
     pub role: Option<MeegleRole>,
+    /// 工单标题格式，如 `【用户反馈缺陷】【{工单发现版本}】【{平台}】{标题}`：`{字段名}` 换成这张单实际填的值，`{标题}` 是报告标题；空 = 直接用报告标题
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title_format: String,
 }
 
 /// 优先级规则的默认内容（项目页预填，用户可改）。
@@ -291,6 +294,9 @@ pub struct MeegleAiField {
     /// 非必填、用户手动加进来的字段：AI 没给值就不填，不报错
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// 关联工作项字段（如「工单发现版本」）怎么选：空 = AI 判断；`min` = 自动选最小版本（线上版本）；`max` = 自动选最新版本
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pick: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

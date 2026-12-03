@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import App from "../../App";
 import { baseHandlers, envItem } from "../../test/fixtures";
-import { callsOf, emitEvent, resetTauri, setHandlers } from "../../test/tauri";
+import { callsOf, dialogPick, emitEvent, resetTauri, setHandlers } from "../../test/tauri";
 import type { CatalogEntry } from "../../api";
 import { AppearanceProvider } from "../../theme/appearance";
 import { ToastProvider } from "../common";
@@ -19,6 +19,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../../test/tauri")).
 vi.mock("@tauri-apps/api/window", async () => (await import("../../test/tauri")).windowMock);
 vi.mock("@tauri-apps/api/app", async () => (await import("../../test/tauri")).appMock);
 vi.mock("@tauri-apps/plugin-opener", async () => (await import("../../test/tauri")).openerMock);
+vi.mock("@tauri-apps/plugin-dialog", async () => (await import("../../test/tauri")).dialogMock);
 
 /** 在应用内确认框（标题 title）里点确认按钮。 */
 async function acceptConfirm(title: string, button: string) {
@@ -584,9 +585,14 @@ describe("设置页", () => {
   test("导出配置调用 export_config", async () => {
     setHandlers({ get_appearance: { mode: "dark", accent: "vermilion" }, get_autostart: false, export_config: undefined });
     renderSettings();
-    await userEvent.type(screen.getByLabelText("导出路径"), "D:/cfg.json");
+    expect(screen.queryByLabelText("导出路径")).not.toBeInTheDocument();
+    // 在另存为窗口里取消：不导出
+    dialogPick.path = null;
     await userEvent.click(screen.getByRole("button", { name: "导出" }));
-    expect(callsOf("export_config")).toEqual([{ path: "D:/cfg.json" }]);
+    expect(callsOf("export_config")).toEqual([]);
+    dialogPick.path = "D:/cfg.json";
+    await userEvent.click(screen.getByRole("button", { name: "导出" }));
+    await waitFor(() => expect(callsOf("export_config")).toEqual([{ path: "D:/cfg.json" }]));
     expect(await screen.findByText("0.1.0")).toBeInTheDocument();
   });
 
@@ -642,9 +648,10 @@ describe("设置页", () => {
     });
     renderSettings();
     await userEvent.click(screen.getByRole("button", { name: "选择文件导入" }));
-    await userEvent.type(screen.getByLabelText("配置文件路径"), "D:/in.json");
-    await userEvent.click(screen.getByRole("button", { name: "预览" }));
-    expect(callsOf("preview_import")).toEqual([{ path: "D:/in.json" }]);
+    dialogPick.path = "D:/in.json";
+    await userEvent.click(screen.getByRole("button", { name: "选择配置文件" }));
+    await waitFor(() => expect(callsOf("preview_import")).toEqual([{ path: "D:/in.json" }]));
+    expect(screen.getByTestId("import-path")).toHaveTextContent("D:/in.json");
     expect(await screen.findByText(/同事的机器人/)).toBeInTheDocument();
     // 审查 B9：仓库凭据不随配置导出，导入时提示自行配置
     expect(screen.getByTestId("import-repo-hint")).toHaveTextContent("仓库地址里的账号 / 令牌没有导出");

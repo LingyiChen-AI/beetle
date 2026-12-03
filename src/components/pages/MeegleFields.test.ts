@@ -37,6 +37,16 @@ describe("关联工作项字段（如「工单发现版本」）", () => {
     expect(r.fields).toEqual([{ field_key: "field_3d90a0", field_name: "工单发现版本", value: "7172825369", label: "2.4.3", field_type: "workitem_related_select" }]);
     expect(r.ai_fields).toEqual([]);
   });
+
+  test("设成「自动选最小版本」后重新读取表单，选法保留", () => {
+    const t: MeegleTarget = {
+      ...emptyMeegle(),
+      project_key: "pk",
+      ai_fields: [{ field_key: "field_3d90a0", field_name: "工单发现版本", field_type: "workitem_related_select", options: [], fallback: null, pick: "min" }],
+    };
+    const form = { fields: [field("field_3d90a0", "工单发现版本", "workitem_related_select")], optional: [], roles: [], suggested_role: null } as unknown as MeegleForm;
+    expect(syncFields(t, form).ai_fields[0].pick).toBe("min");
+  });
 });
 
 describe("选填字段", () => {

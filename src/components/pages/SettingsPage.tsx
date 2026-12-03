@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import {
   errText,
   exportConfig,
+  pickExportPath,
   getAppVersion,
   getAutostart,
   getRuntimeSettings,
@@ -156,7 +157,7 @@ export default function SettingsPage({ onOpenOnboarding }: { onOpenOnboarding?: 
   const { appearance, resolved, error } = useAppearance();
   const toast = useToast();
   const [autostart, setAuto] = useState(false);
-  const [exportPath, setExportPath] = useState("");
+  const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
@@ -175,13 +176,19 @@ export default function SettingsPage({ onOpenOnboarding }: { onOpenOnboarding?: 
     }
   };
 
+  // 点「导出」弹系统「另存为」窗口选位置，选好直接导出；取消什么都不做
   const doExport = async () => {
     setExportError(null);
+    setExporting(true);
     try {
-      await exportConfig(exportPath.trim());
-      toast(`已导出到 ${exportPath.trim()}`);
+      const path = await pickExportPath();
+      if (!path) return;
+      await exportConfig(path);
+      toast(`已导出到 ${path}`);
     } catch (e) {
       setExportError(errText(e));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -235,20 +242,10 @@ export default function SettingsPage({ onOpenOnboarding }: { onOpenOnboarding?: 
           </div>
           <div className="card">
             <SettingRow title="导出配置" desc="给同事复用项目、数据源、技能设置、流程模板；不包含 App Secret、数据库密码等密钥，仓库地址里的账号 / 令牌也会去掉">
-              <div className="flex gap-2">
-                <input
-                  className="inp mono"
-                  style={{ width: 300 }}
-                  aria-label="导出路径"
-                  placeholder="保存路径，如 D:/beetle-config.json"
-                  value={exportPath}
-                  onChange={(e) => setExportPath(e.target.value)}
-                />
-                <button type="button" className="btn tr" disabled={!exportPath.trim()} onClick={() => void doExport()}>
-                  <Download />
-                  导出
-                </button>
-              </div>
+              <button type="button" className="btn tr" disabled={exporting} onClick={() => void doExport()}>
+                <Download />
+                导出
+              </button>
             </SettingRow>
             {exportError && (
               <div className="alert-err" role="alert" style={{ margin: "0 16px 12px", fontSize: 12 }}>

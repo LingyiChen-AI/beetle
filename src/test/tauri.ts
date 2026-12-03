@@ -57,6 +57,13 @@ export const eventMock = {
 
 export const openerMock = { openUrl: vi.fn(async () => {}) };
 
+/** @tauri-apps/plugin-dialog：另存为 / 选文件窗口直接返回 `dialogPick.path`（null = 用户取消）。 */
+export const dialogPick: { path: string | null } = { path: null };
+export const dialogMock = {
+  save: vi.fn(async () => dialogPick.path),
+  open: vi.fn(async () => dialogPick.path),
+};
+
 /** @tauri-apps/api/window：记录最小化 / 最大化 / 关闭调用。 */
 export const windowCalls = { minimize: vi.fn(async () => {}), toggleMaximize: vi.fn(async () => {}), close: vi.fn(async () => {}) };
 export const windowMock = { getCurrentWindow: () => windowCalls };

@@ -1,6 +1,6 @@
 [package]
 name = "beetle"
-version = "0.1.25"
+version = "0.1.26"
 description = "甲虫（Beetle）：飞书群里的查 bug 机器人桌面客户端"
 edition = "2024"
 
@@ -41,6 +41,7 @@ native-tls = "0.2"
 mongodb = "3"
 # 0.55 的 Query 用 limit / offset 字段；0.56 起改成 limit_clause，升级时改 dbquery/guard.rs。
 sqlparser = "0.55"
+tauri-plugin-dialog = "~2.7"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }

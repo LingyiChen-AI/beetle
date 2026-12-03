@@ -351,3 +351,86 @@ def test_cli_error_compacted_to_one_line():
 }"""
     assert bm._error_line(raw) == "argument arguments.fields[6].field_value must be string, got number（logid LOG1）"
     assert bm._error_line("plain\nerror  text") == "plain error text"
+
+
+# ---- 自动选最小版本（线上版本）+ 标题格式（智能工单：【用户反馈缺陷】【版本】【平台】简要说明） ----
+
+TITLE_CFG = {**CFG, "fields": [
+    {"field_key": "template", "field_name": "缺陷类型", "value": "10047339", "label": "用户反馈缺陷"},
+    {"field_key": "priority", "field_name": "优先级", "value": "2", "label": "P2"},
+    {"field_key": "bug_classification", "field_name": "涉及端", "value": "c1", "label": "客户端"},
+], "ai_fields": [
+    {"field_key": "field_pf", "field_name": "平台", "field_type": "select",
+     "options": [{"id": "tb", "name": "淘宝"}, {"id": "pdd", "name": "拼多多"}]},
+    {"field_key": "field_3d90a0", "field_name": "工单发现版本", "field_type": "work_item_related_select", "options": [], "pick": "min"},
+], "title_format": "【{缺陷类型}】【{工单发现版本}】【{平台}】{标题}"}
+
+
+def test_auto_min_version_and_title_format(tmp_path):
+    cli = FakeRelCli()
+    proj = {"record": {"meegle": True}, "meegle": TITLE_CFG}
+    # AI 传了版本也不用，按版本号取最小的 2.3.4（不是 2.4.10，也不是字符串最小）
+    code, out, err = run_main(tmp_path, cli, project=proj, extra=["--field", "平台=拼多多", "--field", "工单发现版本=2.4.3"])
+    assert code == 0, err
+    f = cli.created_fields()
+    assert f["field_3d90a0"] == "7137818691"
+    assert f["field_pf"] == "pdd"
+    assert f["name"] == "【用户反馈缺陷】【2.3.4】【拼多多】售后单重复领取"
+    assert "[注意]" not in out
+    # 查同名按最终标题查
+    q = [a for a in cli.calls if a[:2] == ["workitem", "query"] and "`issue`" in a[-1]]
+    assert q and "'【用户反馈缺陷】【2.3.4】【拼多多】售后单重复领取'" in q[0][-1]
+
+
+def test_title_format_strips_prefix_ai_already_wrote(tmp_path):
+    labels = {"工单发现版本": "2.4.2", "平台": "淘宝"}
+    t = bm.format_title(TITLE_CFG, "【用户反馈缺陷】【2.4.3】【淘宝】授权店铺超过 90 天的订单查不到", labels)
+    assert t == "【用户反馈缺陷】【2.4.2】【淘宝】授权店铺超过 90 天的订单查不到"
+    # 没有值的字段整段【】去掉；没配格式原样返回
+    assert bm.format_title(TITLE_CFG, "标题", {"工单发现版本": "2.4.2"}) == "【用户反馈缺陷】【2.4.2】标题"
+    assert bm.format_title(CFG, "【x】标题", {}) == "【x】标题"
+
+
+def test_plan_says_version_and_title_are_automatic():
+    out, err = io.StringIO(), io.StringIO()
+    code = bm.main(["--project", "demo", "--plan"], load_runtime=lambda: {"projects": {"demo": {"record": {"meegle": True}, "meegle": TITLE_CFG}}},
+                   client=bm.Client(run=FakeRelCli()), out=out, err=err)
+    assert code == 0, err.getvalue()
+    s = out.getvalue()
+    assert "--field 工单发现版本" not in s
+    assert "自动填、不用传：工单发现版本（最小版本，当前 2.3.4）" in s
+    assert "工单标题按「【{缺陷类型}】【{工单发现版本}】【{平台}】{标题}」自动生成" in s
+
+
+class FakeStatusCli(FakeRelCli):
+    """版本带状态：已结束的历史版本飞书界面里选不到。"""
+
+    def __init__(self, statuses, **kw):
+        super().__init__(versions=[(n, i) for n, i, _ in statuses], **kw)
+        self.statuses = statuses
+
+    def __call__(self, args):
+        if tuple(args[:2]) == ("workitem", "query") and "`ver_t`" in args[args.index("--mql") + 1]:
+            self.calls.append(args)
+            assert "`状态`" in args[args.index("--mql") + 1]
+            rows = [{"moql_field_list": [{"key": "work_item_id", "value": {"long_value": i}},
+                                         {"key": "name", "value": {"string_value": n}},
+                                         {"key": "work_item_status", "value": {"key_label_value_list": [{"key": k, "label": lb}]}}]}
+                    for n, i, (k, lb) in self.statuses]
+            return {"data": {"1": rows}}
+        return super().__call__(args)
+
+
+def test_min_version_skips_finished_versions(tmp_path):
+    statuses = [("2.4.4", 4, ("Not started", "未开始")), ("2.4.3", 3, ("Not started", "未开始")),
+                ("2.4.2", 2, ("Not started", "未开始")), ("2.4.1", 1, ("Finished", "已结束")), ("2.0", 9, ("Finished", "已结束"))]
+    cli = FakeStatusCli(statuses)
+    code, _, err = run_main(tmp_path, cli, project={"record": {"meegle": True}, "meegle": TITLE_CFG}, extra=["--field", "平台=淘宝"])
+    assert code == 0, err
+    f = cli.created_fields()
+    assert f["field_3d90a0"] == "2"
+    assert f["name"] == "【用户反馈缺陷】【2.4.2】【淘宝】售后单重复领取"
+    # 全部已结束时不至于没得选：退回全部
+    all_done = [(n, i, ("Finished", "已结束")) for n, i, _ in statuses]
+    cands = bm.Client(run=FakeStatusCli(all_done)).related_candidates("pk1", "issue", "field_3d90a0")
+    assert len(cands) == 5

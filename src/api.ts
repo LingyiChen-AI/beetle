@@ -139,6 +139,8 @@ export interface MeegleTarget {
   /** 优先级规则（自然语言）；空 = 用默认规则 */
   priority_rule?: string;
   role: { role_id: string; role_name: string } | null;
+  /** 工单标题格式：`{字段名}` 换成这张单实际填的值，`{标题}` 是缺陷简要说明；空 = 直接用报告标题 */
+  title_format?: string;
 }
 
 export interface MeegleAiField {
@@ -149,6 +151,8 @@ export interface MeegleAiField {
   fallback: string | null;
   /** 非必填、手动加进来的字段：AI 没给值就不填 */
   optional?: boolean;
+  /** 关联工作项字段（如版本）怎么选：空 = AI 判断；min = 自动选最小版本（线上版本）；max = 自动选最新版本 */
+  pick?: "" | "min" | "max";
 }
 
 export interface MeegleStatus {
@@ -478,6 +482,23 @@ export interface ImportSelect {
   skills: string[];
 }
 export const exportConfig = (path: string) => invoke<void>("export_config", { path });
+
+const JSON_FILTER = [{ name: "Beetle 配置", extensions: ["json"] }];
+
+/** 弹出系统「另存为」窗口选导出位置；取消返回 null。浏览器开发模式下直接给一个示例路径。 */
+export async function pickExportPath(defaultName = "beetle-config.json"): Promise<string | null> {
+  if (import.meta.env.DEV && isDevMock()) return `D:/${defaultName}`;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  return save({ title: "导出配置", defaultPath: defaultName, filters: JSON_FILTER });
+}
+
+/** 弹出系统选文件窗口选要导入的配置文件；取消返回 null。 */
+export async function pickImportFile(): Promise<string | null> {
+  if (import.meta.env.DEV && isDevMock()) return "D:/beetle-config.json";
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ title: "选择同事分享的配置文件", multiple: false, directory: false, filters: JSON_FILTER });
+  return typeof picked === "string" ? picked : null;
+}
 export const previewImport = (path: string) => invoke<ImportPreview>("preview_import", { path });
 export const applyImport = (path: string, select: ImportSelect) => invoke<void>("apply_import", { path, select });
 

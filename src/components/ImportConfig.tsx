@@ -1,8 +1,8 @@
-// 导入同事配置：填文件路径 → preview_import 预览 → 勾选要导入的项目 / 数据源 / 模板 / 技能 → apply_import。
+// 导入同事配置：选文件（系统选文件窗口）→ preview_import 预览 → 勾选要导入的项目 / 数据源 / 模板 / 技能 → apply_import。
 // 设置页与首次引导共用。导入文件不含任何密钥，机器人只列出来供参考（需要各自扫码 / 填密钥新建）。
-import { Eye, Upload } from "lucide-react";
+import { FolderOpen, Upload } from "lucide-react";
 import { useState } from "react";
-import { applyImport, errText, previewImport, type ImportPreview, type ImportSelect } from "../api";
+import { applyImport, errText, pickImportFile, previewImport, type ImportPreview, type ImportSelect } from "../api";
 import { ChipMultiSelect } from "./ui";
 
 const SECTIONS: { key: keyof ImportSelect; label: string }[] = [
@@ -19,11 +19,21 @@ export default function ImportConfig({ onImported }: { onImported?: (select: Imp
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
-  const doPreview = async () => {
+  // 选好文件直接预览；取消选择保持原样
+  const pickAndPreview = async () => {
     setError(null);
     setDone(null);
+    let file: string | null;
     try {
-      const p = await previewImport(path.trim());
+      file = await pickImportFile();
+    } catch (e) {
+      setError(errText(e));
+      return;
+    }
+    if (!file) return;
+    setPath(file);
+    try {
+      const p = await previewImport(file);
       setPreview(p);
       setSelect({ projects: p.projects, dbs: p.dbs, templates: p.templates, skills: p.skills });
     } catch (e) {
@@ -35,7 +45,7 @@ export default function ImportConfig({ onImported }: { onImported?: (select: Imp
   const doApply = async () => {
     setError(null);
     try {
-      await applyImport(path.trim(), select);
+      await applyImport(path, select);
       const n = SECTIONS.map((s) => (select[s.key].length ? `${select[s.key].length} 个${s.label}` : "")).filter(Boolean);
       setDone(`已导入：${n.join("、") || "无"}`);
       onImported?.(select);
@@ -47,21 +57,14 @@ export default function ImportConfig({ onImported }: { onImported?: (select: Imp
 
   return (
     <div className="grid" style={{ gap: 10 }} data-testid="import-config">
-      <div className="flex gap-2">
-        <input
-          className="inp mono flex-1"
-          aria-label="配置文件路径"
-          placeholder="同事分享的 beetle-config.json 完整路径"
-          value={path}
-          onChange={(e) => {
-            setPath(e.target.value);
-            setPreview(null);
-          }}
-        />
-        <button type="button" className="btn tr" disabled={!path.trim()} onClick={() => void doPreview()}>
-          <Eye />
-          预览
+      <div className="flex items-center gap-2">
+        <button type="button" className="btn tr" onClick={() => void pickAndPreview()}>
+          <FolderOpen />
+          {path ? "重新选择" : "选择配置文件"}
         </button>
+        <span className="mono truncate" style={{ fontSize: 12, color: path ? "var(--fg-soft)" : "var(--dim)" }} data-testid="import-path">
+          {path || "选同事分享的 beetle-config.json，选好自动预览"}
+        </span>
       </div>
       {error && (
         <div className="alert-err" role="alert" style={{ fontSize: 12 }}>

@@ -306,25 +306,37 @@ fn version_key(o: &Opt) -> (Vec<u64>, u64) {
 }
 
 /// MQL 查出来的关联工作项 → 选项（id = 工作项 id），按版本号从新到旧。
+/// 关联工作项（版本）的状态是否已结束：和建单脚本 bp_meegle._closed 保持一致。
+fn closed_status(s: &Value) -> bool {
+    let key = s["key"].as_str().unwrap_or_default().trim().to_lowercase();
+    let label = s["label"].as_str().unwrap_or_default().trim();
+    matches!(key.as_str(), "finished" | "closed" | "done" | "terminated" | "archived")
+        || matches!(label, "已结束" | "已关闭" | "已完成" | "已终止" | "已归档")
+}
+
+/// 可选的关联工作项：去掉已结束的（全部已结束时保留全部），按版本号从新到旧。
 pub fn parse_related(v: &Value) -> Vec<Opt> {
-    let mut out: Vec<Opt> = Vec::new();
+    let mut all: Vec<(Opt, bool)> = Vec::new();
     if let Some(groups) = v["data"].as_object() {
         for rows in groups.values() {
             for row in rows.as_array().into_iter().flatten() {
-                let (mut id, mut name) = (String::new(), String::new());
+                let (mut id, mut name, mut closed) = (String::new(), String::new(), false);
                 for f in row["moql_field_list"].as_array().into_iter().flatten() {
                     match f["key"].as_str() {
                         Some("work_item_id") => id = f["value"]["long_value"].as_i64().map(|x| x.to_string()).or_else(|| f["value"]["long_value"].as_str().map(String::from)).unwrap_or_default(),
                         Some("name") => name = f["value"]["string_value"].as_str().unwrap_or_default().to_string(),
+                        Some("work_item_status") => closed = f["value"]["key_label_value_list"].as_array().into_iter().flatten().any(closed_status),
                         _ => {}
                     }
                 }
-                if !id.is_empty() && !name.is_empty() && !out.iter().any(|o| o.id == id) {
-                    out.push(Opt { id, name });
+                if !id.is_empty() && !name.is_empty() && !all.iter().any(|(o, _)| o.id == id) {
+                    all.push((Opt { id, name }, closed));
                 }
             }
         }
     }
+    let any_open = all.iter().any(|(_, c)| !c);
+    let mut out: Vec<Opt> = all.into_iter().filter(|(_, c)| !any_open || !c).map(|(o, _)| o).collect();
     out.sort_by(|a, b| version_key(b).cmp(&version_key(a)));
     out
 }
@@ -408,8 +420,12 @@ pub async fn meegle_related(project_key: String, work_item_type: String) -> Resu
         if !ok(&project_key) || !ok(&work_item_type) {
             return Err("关联工作项的空间或类型不对".into());
         }
-        let mql = format!("SELECT `工作项id`, `名称` FROM `{project_key}`.`{work_item_type}` LIMIT 200");
-        Ok(parse_related(&run_json(&["workitem", "query", "--project-key", &project_key, "--mql", &mql])?))
+        // 带上状态，已结束的版本飞书界面里选不到，这里也不列；没有状态字段的类型退回只查名称
+        let with_status = format!("SELECT `工作项id`, `名称`, `状态` FROM `{project_key}`.`{work_item_type}` LIMIT 200");
+        let plain = format!("SELECT `工作项id`, `名称` FROM `{project_key}`.`{work_item_type}` LIMIT 200");
+        let v = run_json(&["workitem", "query", "--project-key", &project_key, "--mql", &with_status])
+            .or_else(|_| run_json(&["workitem", "query", "--project-key", &project_key, "--mql", &plain]))?;
+        Ok(parse_related(&v))
     })
     .await
 }
@@ -555,5 +571,23 @@ mod tests {
         let v = json!({"data": {"1": [row(1, "2.4.9"), row(2, "2.4.10"), row(3, "v2.3")], "2": [row(2, "2.4.10")]}});
         let names: Vec<_> = parse_related(&v).into_iter().map(|o| o.name).collect();
         assert_eq!(names, ["2.4.10", "2.4.9", "v2.3"]);
+    }
+
+    #[test]
+    fn related_items_skip_finished_versions() {
+        let row = |id: i64, name: &str, key: &str, label: &str| json!({"moql_field_list": [
+            {"key": "work_item_id", "value": {"long_value": id}},
+            {"key": "name", "value": {"string_value": name}},
+            {"key": "work_item_status", "value": {"key_label_value_list": [{"key": key, "label": label}]}}
+        ]});
+        let v = json!({"data": {"1": [
+            row(1, "2.4.3", "Not started", "未开始"), row(2, "2.4.2", "Not started", "未开始"),
+            row(3, "2.4.1", "Finished", "已结束"), row(4, "2.0", "Finished", "已结束")
+        ]}});
+        let names: Vec<_> = parse_related(&v).into_iter().map(|o| o.name).collect();
+        assert_eq!(names, ["2.4.3", "2.4.2"]);
+        // 全部已结束：保留全部，免得没得选
+        let v = json!({"data": {"1": [row(3, "2.4.1", "Finished", "已结束"), row(4, "2.0", "Finished", "已结束")]}});
+        assert_eq!(parse_related(&v).len(), 2);
     }
 }

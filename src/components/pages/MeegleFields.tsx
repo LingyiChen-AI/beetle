@@ -111,6 +111,16 @@ export function narrowAi(f: FF, allowed: string[], optional = false): MeegleAiFi
   return { ...aiOf(f, optional), options, fallback: options.some((o) => o.id === f.default) ? f.default : null };
 }
 
+/** 重新读取表单时保留关联字段的自动选法（最小 / 最新版本）。 */
+const keepPick = (f: MeegleAiField, prev: MeegleAiField | undefined): MeegleAiField => (prev?.pick ? { ...f, pick: prev.pick } : f);
+
+/** 关联字段的选法。 */
+const PICKS: { value: "" | "min" | "max"; label: string }[] = [
+  { value: "", label: "AI 按问题判断" },
+  { value: "min", label: "自动选最小版本" },
+  { value: "max", label: "自动选最新版本" },
+];
+
 /** 表单加载后整理字段：已配置过的保持原样（固定值 / AI 判断）；新字段模板类用空间默认值固定，其它交给 AI 判断。
  *  AI 判断的字段顺便刷新可选项。必填字段全部保留；选填字段只保留用户加过的。 */
 export function syncFields(t: MeegleTarget, form: MeegleForm): Pick<MeegleTarget, "fields" | "ai_fields"> {
@@ -123,7 +133,7 @@ export function syncFields(t: MeegleTarget, form: MeegleForm): Pick<MeegleTarget
     if (isRelated(f.field_type)) {
       // 固定值只认工作项 id；旧配置里填的版本文字建单必失败，改回 AI 判断
       if (old && isIdValue(old.value)) fields.push({ ...old, field_type: f.field_type });
-      else ai_fields.push(aiOf(f));
+      else ai_fields.push(keepPick(aiOf(f), prevAi.find((x) => x.field_key === f.field_key)));
       continue;
     }
     if (old) {
@@ -142,7 +152,7 @@ export function syncFields(t: MeegleTarget, form: MeegleForm): Pick<MeegleTarget
     const old = t.fields.find((x) => x.field_key === f.field_key);
     const prev = prevAi.find((x) => x.field_key === f.field_key);
     if (old && (!isRelated(f.field_type) || isIdValue(old.value))) fields.push(isRelated(f.field_type) ? { ...old, field_type: f.field_type } : old);
-    else if (prev || old) ai_fields.push(prev && !isRelated(f.field_type) && f.options.length ? narrowAi(f, prev.options.map((o) => o.id), true) : aiOf(f, true));
+    else if (prev || old) ai_fields.push(prev && !isRelated(f.field_type) && f.options.length ? narrowAi(f, prev.options.map((o) => o.id), true) : keepPick(aiOf(f, true), prev));
   }
   return { fields, ai_fields };
 }
@@ -441,21 +451,44 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
                       </div>
                       {isAi ? (
                         related ? (
-                          <div className="flex min-w-0 flex-wrap items-center" style={{ gap: 4, padding: "4px 0" }} data-testid={`mg-ai-note-${k}-${f.field_key}`}>
-                            {list.length === 0 && typeof opts !== "string" && opts !== null && <span style={{ fontSize: 12, color: "var(--danger-fg)" }}>飞书项目里还没有可选的{f.field_name}，先去建好</span>}
-                            {opts === null || typeof opts === "string" ? loading : null}
-                            {list.slice(0, 6).map((o, j) => (
-                              <span key={o.id} className={`chip ${j === 0 ? "c-blue" : "c-mut"}`} style={{ height: 22 }} title={j === 0 ? "最新" : undefined}>
-                                {o.name}
-                              </span>
-                            ))}
-                            {list.length > 6 && <span style={{ fontSize: 11, color: "var(--dim)" }}>等 {list.length} 个</span>}
-                            {list.length > 0 && (
-                              <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 4 }}>
-                                {optional ? "按问题选，判断不出就不填" : `按问题选，对不上时填最新的 ${list[0].name} 并注明`}
-                              </span>
-                            )}
-                          </div>
+                          (() => {
+                            const pick = ai.find((x) => x.field_key === f.field_key)?.pick ?? "";
+                            // list 按版本号从新到旧：最新是第一个，最小是最后一个
+                            const chosen = pick === "min" ? list[list.length - 1] : pick === "max" ? list[0] : undefined;
+                            return (
+                              <div className="flex min-w-0 flex-wrap items-center" style={{ gap: 4, padding: "4px 0" }} data-testid={`mg-ai-note-${k}-${f.field_key}`}>
+                                <div style={{ width: 150, marginRight: 4 }}>
+                                  <Select
+                                    testId={`mg-pick-${k}-${f.field_key}`}
+                                    ariaLabel={`${f.field_name}怎么选`}
+                                    size="sm"
+                                    value={pick}
+                                    options={PICKS}
+                                    onChange={(v) =>
+                                      onChange({ ...t, ai_fields: ai.map((x) => (x.field_key === f.field_key ? { ...x, pick: (v || undefined) as MeegleAiField["pick"] } : x)) })
+                                    }
+                                  />
+                                </div>
+                                {list.length === 0 && typeof opts !== "string" && opts !== null && <span style={{ fontSize: 12, color: "var(--danger-fg)" }}>飞书项目里还没有可选的{f.field_name}，先去建好</span>}
+                                {opts === null || typeof opts === "string" ? loading : null}
+                                {list.slice(0, 6).map((o, j) => (
+                                  <span key={o.id} className={`chip ${(chosen ? o.id === chosen.id : j === 0) ? "c-blue" : "c-mut"}`} style={{ height: 22 }} title={j === 0 ? "最新" : undefined}>
+                                    {o.name}
+                                  </span>
+                                ))}
+                                {list.length > 6 && <span style={{ fontSize: 11, color: "var(--dim)" }}>等 {list.length} 个</span>}
+                                {list.length > 0 && (
+                                  <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 4 }}>
+                                    {chosen
+                                      ? `建单时现查，现在会填 ${chosen.name}`
+                                      : optional
+                                        ? "按问题选，判断不出就不填"
+                                        : `按问题选，对不上时填最新的 ${list[0].name} 并注明`}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()
                         ) : f.options.length ? (
                           <div className="flex min-w-0 flex-wrap items-center" style={{ gap: 4, padding: "4px 0" }} data-testid={`mg-ai-note-${k}-${f.field_key}`}>
                             {f.options.map((o) => {
@@ -540,6 +573,29 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {form && (
+            <div>
+              <label className="lbl" htmlFor={`mg-title-${k}`}>
+                工单标题格式
+                <span style={{ color: "var(--dim)", fontWeight: 400 }}>
+                  （可选；{"{标题}"} 是缺陷简要说明，{"{字段名}"} 换成这张单实际填的值，如{" "}
+                  {pickable
+                    .slice(0, 3)
+                    .map((f) => `{${f.field_name}}`)
+                    .join("、")}
+                  ；不填就直接用缺陷标题）
+                </span>
+              </label>
+              <input
+                id={`mg-title-${k}`}
+                className="inp mono"
+                placeholder="例如：【用户反馈缺陷】【{工单发现版本}】【{平台}】{标题}"
+                value={t.title_format ?? ""}
+                onChange={(e) => onChange({ ...t, title_format: e.target.value })}
+              />
             </div>
           )}
 
