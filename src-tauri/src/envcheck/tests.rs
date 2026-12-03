@@ -470,6 +470,11 @@ fn meegle_items_warn_when_missing_and_check_login() {
     p.runs.insert("meegle".into(), Ok((0, "{\n  \"authenticated\": true,\n  \"host\": \"project.feishu.cn\"\n}".into())));
     assert_eq!(items::check("meegle_cli", &p).status, Status::Ok);
     assert_eq!(items::check("meegle_login", &p).status, Status::Ok);
+    // 超时 / 跑不起来：只提示稍后重查，不判成未登录、不给「去登录」
+    p.runs.insert("meegle".into(), Err("超过 30 秒未结束，已终止".into()));
+    let it = items::check("meegle_login", &p);
+    assert_eq!(it.status, Status::Warn);
+    assert!(it.detail.contains("稍后") && it.action.is_none(), "{}", it.detail);
     p.runs.insert("meegle".into(), Ok((0, "{\"authenticated\": false}".into())));
     let it = items::check("meegle_login", &p);
     assert_eq!(it.status, Status::Error);
@@ -506,6 +511,7 @@ fn meegle_required_only_when_a_bot_project_creates_work_items() {
 fn agy_item_gets_longer_timeout() {
     let base = std::time::Duration::from_secs(10);
     assert_eq!(item_timeout("agy", base), std::time::Duration::from_secs(30));
+    assert_eq!(item_timeout("meegle_login", base), std::time::Duration::from_secs(30), "meegle 可能在刷新登录令牌");
     for id in ["claude", "codex", "node", "lark_login"] {
         assert_eq!(item_timeout(id, base), base, "{id}");
     }

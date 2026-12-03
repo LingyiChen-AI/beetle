@@ -155,6 +155,19 @@ pub fn feishu_transport() -> TransportFactory {
     })
 }
 
+/// 审 PR 的最终回复不是约定格式时，续会话让模型修复的次数。
+pub const REVIEW_REPAIR_ATTEMPTS: u32 = 2;
+
+/// 修复审查结果的追加指令（续上一轮会话发给模型）。
+pub fn review_repair_prompt(err: &str) -> String {
+    format!(
+        "你上一条最终回复不是约定格式的审查结果（{err}），客户端没法把它发到群里。\n\
+         如果之前开的子任务被中止了或还没有结果，就自己把剩下的审查做完（不要再开后台任务，也不要等别人）。\n\
+         然后严格按工作目录里 CLAUDE.md / AGENTS.md 约定的格式，只输出那一个审查结果 JSON，前后不要有任何其它文字。"
+    )
+}
+
+
 pub struct SupervisorDeps {
     pub runner: Arc<RunnerDeps>,
     pub transport: TransportFactory,
@@ -835,6 +848,12 @@ impl Inner {
             self.finish_cancelled(&t, &job.run_id).await;
             return;
         }
+        // 只认 PR 链接的机器人被主人 @ 来接入新群：接入完只回用法，没有 PR 可审，不拉起 Agent
+        if msg.is_group && job.pr.is_none() && !bot.trigger_mode.accepts_mention() {
+            let reply = format!("{}{}", copy::ONBOARDED, copy::PR_LINK_HINT);
+            self.finish_without_run(&t, &job.run_id, RunStatus::Replied, "只接入群，没有 PR 链接可审", &reply).await;
+            return;
+        }
 
         let (sender_name, parent_text) = self.resolve_people(&msg).await;
         let owner = lock(&self.owner).clone();
@@ -851,44 +870,85 @@ impl Inner {
             root_id: msg.root_id.clone(),
             time: format_time(msg.create_time_ms),
             pr_url: job.pr.as_ref().map(PrRef::url),
+            followup: None,
         };
         let input = RunInput {
             run_id: job.run_id.clone(),
             bot: bot.clone(),
-            group,
-            cfg,
-            ctx,
+            group: group.clone(),
+            cfg: cfg.clone(),
+            ctx: ctx.clone(),
             resume: job.resume.clone(),
             sender_union_id: msg.sender_union_id.clone(),
         };
-        let (events, store) = (self.deps.events.clone(), self.deps.runner.store.clone());
-        let on_step = move |s: &StepRecord| {
-            // 第一个步骤落库时运行记录刚变成「运行中」，推一次给界面。
-            if s.seq == 1
-                && let Ok(Some((run, _))) = store.get_run(&s.run_id)
-            {
-                events.run_updated(RunUpdatedEvent { run });
-            }
-            events.run_step(RunStepEvent { step: s.clone() });
-        };
-        let (mut rec, outcome) = runner::run_once(input, &self.deps.runner, cancel, on_step).await;
+        let (mut rec, outcome) = runner::run_once(input, &self.deps.runner, cancel.clone(), self.on_step()).await;
         if bot.is_code_review()
             && let runner::Outcome::Replied(text) = &outcome
         {
-            self.reply_review(&t, &mut rec, text, job.pr.as_ref()).await;
+            let mut text = text.clone();
+            // 审 PR 却没给出约定格式的审查结果：续上同一个会话让模型修复，最多重试 REVIEW_REPAIR_ATTEMPTS 次
+            if job.pr.is_some() {
+                for attempt in 1..=REVIEW_REPAIR_ATTEMPTS {
+                    let Err(e) = review_card::parse(&text) else { break };
+                    let Some(session) = rec.session_id.clone() else { break };
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    log(format!("运行 {} 的审查结果格式不对（{e}），第 {attempt} 次续会话修复", rec.id));
+                    let repair = RunInput {
+                        run_id: uuid::Uuid::new_v4().to_string(),
+                        bot: bot.clone(),
+                        group: group.clone(),
+                        cfg: cfg.clone(),
+                        ctx: PromptContext { followup: Some(review_repair_prompt(&e)), ..ctx.clone() },
+                        resume: Some(session),
+                        sender_union_id: msg.sender_union_id.clone(),
+                    };
+                    let (fixed, out) = runner::run_once(repair, &self.deps.runner, cancel.clone(), self.on_step()).await;
+                    if let runner::Outcome::Replied(t2) = out {
+                        text = t2;
+                    }
+                    if fixed.session_id.is_some() {
+                        rec.session_id = fixed.session_id;
+                    }
+                }
+            }
+            self.reply_review(&t, &mut rec, &text, job.pr.as_ref()).await;
             return;
         }
         let text = lock(&self.throttle).reply(&bot.id, &outcome, bot.engine, bot.timeout_minutes);
         self.reply_and_record(&t, &mut rec, &text).await;
     }
 
+    /// 运行步骤推给界面：第一个步骤落库时运行记录刚变成「运行中」，顺便推一次记录。
+    fn on_step(&self) -> impl Fn(&StepRecord) + Send + Sync + 'static {
+        let (events, store) = (self.deps.events.clone(), self.deps.runner.store.clone());
+        move |s: &StepRecord| {
+            if s.seq == 1
+                && let Ok(Some((run, _))) = store.get_run(&s.run_id)
+            {
+                events.run_updated(RunUpdatedEvent { run });
+            }
+            events.run_step(RunStepEvent { step: s.clone() });
+        }
+    }
+
     /// 代码审查的最终回复：按约定 JSON 解析 → 保存本轮结果 → 同步到 PR 评论 → 卡片回复（卡片发不出去改发同内容的纯文本）。
     /// PR 评论失败不影响群里的回复，原因写在卡片底注和运行记录里。
-    /// 解析不了就把（runner 已打码的）原文当纯文本发出去，并在运行记录里注明。卡片里的文字再过一遍打码。
+    /// 审 PR 时解析不了：记失败，群里只回「审查没有完成」，原文留在运行记录里（多半是中间状态，不能当结论）；
+    /// 被 @ 问问题（没有 PR）时解析不了就把（runner 已打码的）原文当纯文本发出去，并在运行记录里注明。卡片里的文字再过一遍打码。
     /// 运行记录的 `final_reply` 存解析后的 JSON，界面按卡片样式预览。
     async fn reply_review(&self, t: &Arc<dyn Transport>, rec: &mut RunRecord, text: &str, pr: Option<&PrRef>) {
         let result = match review_card::parse(text) {
             Ok(r) => r.redacted(),
+            // 审 PR 却拿不到审查结果：最终回复多半是「还在审」之类的中间话，不能当结论发进群
+            Err(e) if pr.is_some() => {
+                log(format!("运行 {} 没有给出审查结果：{e}", rec.id));
+                rec.status = RunStatus::Failed;
+                rec.error = Some(format!("没有给出约定格式的审查结果（{e}），未把原文发到群里"));
+                self.reply_and_record(t, rec, copy::REVIEW_FAILED).await;
+                return;
+            }
             Err(e) => {
                 log(format!("运行 {} 的审查结果解析失败，按纯文本回复：{e}", rec.id));
                 rec.error = Some(format!("审查结果不是约定的 JSON（{e}），已按纯文本回复"));

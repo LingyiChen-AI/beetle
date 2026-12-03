@@ -1,4 +1,5 @@
-//! 运行队列：同一 `chat_id` 严格串行，整体并发不超过上限；不同群并行。
+//! 运行队列：所有机器人同一套规则——整体并发不超过机器人的「同时运行数」，同一个群的任务也并行；
+//! 只有续聊同一个会话的任务（`lane`）严格串行，免得两次运行同时续一个会话。
 //! 队列本身不关心怎么运行任务，由调用方给一个执行器（Task 11 里接 `run_once`）。
 
 use super::Job;
@@ -21,7 +22,7 @@ struct Pending {
 #[derive(Default)]
 struct State {
     pending: VecDeque<Pending>,
-    running_chats: HashSet<String>,
+    running_lanes: HashSet<String>,
     running: HashMap<String, CancellationToken>,
 }
 
@@ -53,7 +54,15 @@ impl JobHandle {
 struct Release {
     inner: Arc<Inner>,
     id: String,
-    chat_id: String,
+    lane: String,
+}
+
+/// 串行通道：续聊的任务按会话 id 串行；新会话每次运行各自一条（不互相等待）。
+fn lane(job: &Job) -> String {
+    match &job.resume {
+        Some(session) => format!("session:{session}"),
+        None => format!("run:{}", job.run_id),
+    }
 }
 
 impl Drop for Release {
@@ -61,7 +70,7 @@ impl Drop for Release {
         {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             st.running.remove(&self.id);
-            st.running_chats.remove(&self.chat_id);
+            st.running_lanes.remove(&self.lane);
         }
         pump(&self.inner);
     }
@@ -77,19 +86,19 @@ fn pump(inner: &Arc<Inner>) {
             let Some(pos) = st
                 .pending
                 .iter()
-                .position(|p| !st.running_chats.contains(&p.job.msg.chat_id))
+                .position(|p| !st.running_lanes.contains(&lane(&p.job)))
             else {
                 return;
             };
             let p = st.pending.remove(pos).expect("position is valid");
-            st.running_chats.insert(p.job.msg.chat_id.clone());
+            st.running_lanes.insert(lane(&p.job));
             st.running.insert(p.id.clone(), p.token.clone());
             p
         };
         let inner2 = inner.clone();
         tokio::spawn(async move {
             let Pending { id, job, token, done } = next;
-            let _release = Release { inner: inner2.clone(), id, chat_id: job.msg.chat_id.clone() };
+            let _release = Release { inner: inner2.clone(), id, lane: lane(&job) };
             (inner2.executor)(job, token).await;
             let _ = done.send(());
         });
@@ -176,7 +185,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_group_runs_serially() {
+    async fn same_session_runs_serially() {
         let events = Arc::new(Mutex::new(Vec::<String>::new()));
         let gate = Arc::new(Semaphore::new(0));
         let (started_tx, mut started_rx) = mpsc::unbounded_channel::<String>();
@@ -192,10 +201,14 @@ mod tests {
                 ev.lock().unwrap().push(format!("end {m}"));
             })
         });
-        // 并发上限 2，仍然要求同群串行
+        // 并发上限 2，续聊同一个会话的两次运行仍然串行
         let q = Queue::new(2, exec);
-        let h1 = q.submit(job("oc_a", "m1"));
-        let h2 = q.submit(job("oc_a", "m2"));
+        let mut j1 = job("oc_a", "m1");
+        j1.resume = Some("s1".into());
+        let mut j2 = job("oc_a", "m2");
+        j2.resume = Some("s1".into());
+        let h1 = q.submit(j1);
+        let h2 = q.submit(j2);
         assert_eq!(started_rx.recv().await.unwrap(), "m1");
         settle().await;
         assert_eq!(*events.lock().unwrap(), vec!["start m1"]);
@@ -209,7 +222,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrency_limit_respected_across_groups() {
+    async fn same_group_runs_in_parallel_up_to_limit() {
         let cur = Arc::new(AtomicUsize::new(0));
         let max = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(Semaphore::new(0));
@@ -226,7 +239,8 @@ mod tests {
             })
         });
         let q = Queue::new(2, exec);
-        let hs: Vec<_> = ["oc_a", "oc_b", "oc_c"]
+        // 同一个群的两条新消息也并行，只受总并发限制
+        let hs: Vec<_> = ["oc_a", "oc_a", "oc_b"]
             .iter()
             .enumerate()
             .map(|(i, c)| q.submit(job(c, &format!("m{i}"))))

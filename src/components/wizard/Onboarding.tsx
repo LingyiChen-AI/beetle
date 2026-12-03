@@ -8,7 +8,7 @@ import { useEnvFix } from "../../hooks/useEnvFix";
 import BrandLogo from "../BrandLogo";
 import ImportConfig from "../ImportConfig";
 import { EnvActionButton, envIcon, fixable } from "../pages/EnvPage";
-import { Checkbox, Modal } from "../ui";
+import { Checkbox, Modal, useConfirm } from "../ui";
 import Steps from "./Steps";
 
 const NAMES = ["欢迎", "环境检查", "从旧版导入", "创建机器人", "完成"];
@@ -34,6 +34,7 @@ export default function Onboarding({
   onChanged: () => Promise<void> | void;
 }) {
   const [step, setStep] = useState(1);
+  const confirm = useConfirm();
   const { logs, running, results, batch, fix, fixAll } = useEnvFix();
   const [legacy, setLegacy] = useState<LegacyInfo | null>(null);
   const [legacyError, setLegacyError] = useState<string | null>(null);
@@ -67,7 +68,15 @@ export default function Onboarding({
   };
 
   const doMigrate = async () => {
-    if (stopBridge && !window.confirm("将结束正在运行的旧版 bridge 进程，并尝试禁用它的计划任务。旧版机器人会停止回复，确定继续吗？")) return;
+    if (stopBridge) {
+      const ok = await confirm({
+        title: "结束旧版 bridge",
+        message: "将结束正在运行的旧版 bridge 进程，并尝试禁用它的计划任务。旧版机器人会停止回复，确定继续吗？",
+        confirmText: "结束并导入",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     setLegacyError(null);
     setMigrating(true);
     try {

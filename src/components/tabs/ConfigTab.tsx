@@ -4,7 +4,7 @@ import { ExternalLink, Eye, EyeOff, Lock, RefreshCw, Save, Trash2 } from "lucide
 import { useEffect, useState } from "react";
 import { deleteBot, errText, listEngineModels, saveBot, startBot, stopBot, type Bot, type BotView, type ModelOption, type TriggerMode } from "../../api";
 import { useToast } from "../common";
-import { NumberInput, Segmented, Select, type SelectOption } from "../ui";
+import { NumberInput, Segmented, Select, useConfirm, type SelectOption } from "../ui";
 
 export const TRIGGER_MODES: [TriggerMode, string][] = [
   ["mention", "@ 机器人"],
@@ -38,6 +38,7 @@ export default function ConfigTab({
   onDeleted: () => void;
 }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [form, setForm] = useState<Bot>(view.bot);
   const [deny, setDeny] = useState(view.bot.extra_deny.join("\n"));
   const [secret, setSecret] = useState("");
@@ -142,7 +143,13 @@ export default function ConfigTab({
   };
 
   const remove = async () => {
-    if (!window.confirm(`确定删除机器人「${view.bot.name}」吗？只删除本机配置，不会删除飞书应用和记录文档。`)) return;
+    const ok = await confirm({
+      title: "删除机器人",
+      message: `确定删除机器人「${view.bot.name}」吗？只删除本机配置，不会删除飞书应用和记录文档。`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await deleteBot(view.bot.id);
       toast(`已删除「${view.bot.name}」`, "warn");
@@ -247,6 +254,7 @@ export default function ConfigTab({
                 同时运行数
               </label>
               <NumberInput id="cfg-conc" min={1} value={form.concurrency} onChange={(v) => set("concurrency", Number(v))} />
+              <div style={{ fontSize: 12, color: "var(--dim)", marginTop: 4 }}>同一个群的消息也一起跑；只有回复同一段对话的消息排队</div>
             </div>
           </div>
         </div>

@@ -142,8 +142,9 @@ pub fn decide_all(
     }
     match bot.groups.iter().find(|g| g.chat_id == msg.chat_id) {
         // 只有机器人主人 @ 机器人才能让它接入新群：否则任何人拉群 @ 一次就能在主人电脑上跑 Agent。
-        None if hint_only => vec![Decision::ReplyOnly(copy::GROUP_NOT_ENABLED.to_string())],
+        // 主人 @ 一次就接入，和触发方式无关：只认 PR 链接的机器人被 @ 了没带链接，也照样接入（接入后只回用法提示，不跑审查）
         None if bot.auto_onboard && is_owner && msg.mentions_bot => jobs(true, prs),
+        None if hint_only => vec![Decision::ReplyOnly(copy::GROUP_NOT_ENABLED.to_string())],
         None if msg.mentions_bot => vec![Decision::ReplyOnly(copy::GROUP_NOT_ENABLED.to_string())],
         None => vec![Decision::Ignore("group-not-registered")],
         Some(g) if g.trigger == Trigger::Owner && !is_owner => vec![Decision::Ignore("not-allowed")],
@@ -587,6 +588,21 @@ mod tests {
             [Decision::Run(j)] => assert!(j.needs_onboard && j.pr.is_some()),
             other => panic!("主人 @ 带链接应接入并审查，实际 {other:?}"),
         }
+        // 只 @ 不带链接：主人照样接入（不审，pr 为空），别人回未接入
+        let mut m = pr_msg("m6", "ou_owner", "@CodeReview", true);
+        m.chat_id = "oc_new2".into();
+        match decide_all(&m, &b2, Some("on_owner"), &mut d, &mut prs).as_slice() {
+            [Decision::Run(j)] => assert!(j.needs_onboard && j.pr.is_none()),
+            other => panic!("主人只 @ 也应接入，实际 {other:?}"),
+        }
+        let mut m = pr_msg("m7", "ou_other", "@CodeReview", true);
+        m.chat_id = "oc_new2".into();
+        assert_eq!(decide_all(&m, &b2, Some("on_owner"), &mut d, &mut prs), vec![Decision::ReplyOnly(copy::GROUP_NOT_ENABLED.to_string())]);
+        // 关了自动接入：主人只 @ 也回未接入
+        b2.auto_onboard = false;
+        let mut m = pr_msg("m8", "ou_owner", "@CodeReview", true);
+        m.chat_id = "oc_new2".into();
+        assert_eq!(decide_all(&m, &b2, Some("on_owner"), &mut d, &mut prs), vec![Decision::ReplyOnly(copy::GROUP_NOT_ENABLED.to_string())]);
     }
 
     #[test]

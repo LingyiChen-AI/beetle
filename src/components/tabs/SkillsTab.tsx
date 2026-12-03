@@ -14,7 +14,7 @@ import {
   type TemplateInfo,
 } from "../../api";
 import { useToast } from "../common";
-import { Checkbox, EmptyState } from "../ui";
+import { Checkbox, EmptyState, useConfirm } from "../ui";
 import { templateName } from "./OverviewTab";
 
 export const TEMPLATE_VARS = ["GROUP_NAME", "CHAT_ID", "PROJECTS_BLOCK", "DBS_LIST", "DOC_URL", "SKILLS_DIR", "PYTHON", "NODE"];
@@ -23,6 +23,7 @@ export const TEMPLATE_VARS = ["GROUP_NAME", "CHAT_ID", "PROJECTS_BLOCK", "DBS_LI
 export default function SkillsTab({ view, onChanged }: { view: BotView; onChanged: () => Promise<void> | void }) {
   const { bot } = view;
   const toast = useToast();
+  const confirm = useConfirm();
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
   const [editing, setEditing] = useState(bot.template);
@@ -66,9 +67,12 @@ export default function SkillsTab({ view, onChanged }: { view: BotView; onChange
   const dirty = content !== loaded;
   const info = templates.find((t) => t.name === editing);
 
-  const switchTo = (name: string) => {
+  const switchTo = async (name: string) => {
     if (name === editing) return;
-    if (dirty && !window.confirm("模板有未保存的修改，确定放弃吗？")) return;
+    if (dirty) {
+      const ok = await confirm({ title: "放弃修改", message: "模板有未保存的修改，确定放弃吗？", confirmText: "放弃修改", danger: true });
+      if (!ok) return;
+    }
     setEditing(name);
   };
 
@@ -110,7 +114,13 @@ export default function SkillsTab({ view, onChanged }: { view: BotView; onChange
   };
 
   const reset = async () => {
-    if (!window.confirm(`确定把「${templateName(editing)}」恢复成内置版本吗？你的修改会被删除。`)) return;
+    const ok = await confirm({
+      title: "恢复内置模板",
+      message: `确定把「${templateName(editing)}」恢复成内置版本吗？你的修改会被删除。`,
+      confirmText: "恢复",
+      danger: true,
+    });
+    if (!ok) return;
     setSaveError(null);
     try {
       await resetTemplate(editing);
@@ -169,7 +179,7 @@ export default function SkillsTab({ view, onChanged }: { view: BotView; onChange
           <div style={{ fontWeight: 600 }}>流程模板</div>
           <div className="seg" role="radiogroup" aria-label="流程模板">
             {templates.map((t) => (
-              <button key={t.name} type="button" role="radio" aria-checked={editing === t.name} className={`tr ${editing === t.name ? "on" : ""}`} onClick={() => switchTo(t.name)}>
+              <button key={t.name} type="button" role="radio" aria-checked={editing === t.name} className={`tr ${editing === t.name ? "on" : ""}`} onClick={() => void switchTo(t.name)}>
                 {templateName(t.name)}
                 {t.name === bot.template && <span style={{ color: "var(--accent-text)" }}>·使用中</span>}
               </button>

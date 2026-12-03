@@ -3,6 +3,7 @@ import { Bug, Puzzle, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { catalogInstall, catalogUninstall, errText, SKILL_TARGETS, type CatalogEntry, type EnvItem, type SkillTarget } from "../../api";
 import { useToast } from "../common";
+import { useConfirm } from "../ui";
 
 const SKILL_ICON: Record<string, LucideIcon> = { "bug-hunt": Bug };
 export const skillIcon = (name: string): LucideIcon => SKILL_ICON[name] ?? Puzzle;
@@ -17,6 +18,7 @@ export const missing = (env: EnvItem[], id: string) => env.some((e) => e.id === 
 /** 更新 / 卸载（按安装位置）：进行中禁用按钮，失败的错误就近显示，成功后 toast 并刷新列表。 */
 export function useSkillActions(entry: CatalogEntry, onChanged: () => Promise<void> | void) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -35,9 +37,15 @@ export function useSkillActions(entry: CatalogEntry, onChanged: () => Promise<vo
   };
 
   const update = (t: SkillTarget) => run(() => catalogInstall(entry.name, [t]), `已把「${entry.display_name}」更新到 v${entry.version}（${targetLabel(t)}）`);
-  const uninstall = (t: SkillTarget) => {
-    if (!window.confirm(`从 ${targetLabel(t)} 卸载「${entry.display_name}」？`)) return;
-    void run(() => catalogUninstall(entry.name, t), `已从 ${targetLabel(t)} 卸载「${entry.display_name}」`);
+  const uninstall = async (t: SkillTarget) => {
+    const ok = await confirm({
+      title: "卸载技能",
+      message: `从 ${targetLabel(t)} 卸载「${entry.display_name}」？`,
+      confirmText: "卸载",
+      danger: true,
+    });
+    if (!ok) return;
+    await run(() => catalogUninstall(entry.name, t), `已从 ${targetLabel(t)} 卸载「${entry.display_name}」`);
   };
   return { error, busy, update, uninstall };
 }

@@ -33,7 +33,7 @@ import TitleBar from "./components/TitleBar";
 import UpdateBanner from "./components/UpdateBanner";
 import Workbench, { type Tab } from "./components/Workbench";
 import { AppearanceProvider } from "./theme/appearance";
-import { EmptyState, LoadingState } from "./components/ui";
+import { ConfirmProvider, EmptyState, LoadingState } from "./components/ui";
 // 数据统计页带 echarts（约 600 KB），用到时再加载，不打进主包
 const StatsPage = lazy(() => import("./components/pages/StatsPage"));
 import { Bot as BotGlyph, Plus } from "lucide-react";
@@ -338,7 +338,9 @@ export default function App() {
   return (
     <AppearanceProvider>
       <ToastProvider>
-        <Shell />
+        <ConfirmProvider>
+          <Shell />
+        </ConfirmProvider>
       </ToastProvider>
     </AppearanceProvider>
   );

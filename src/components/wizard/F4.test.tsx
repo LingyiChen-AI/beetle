@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import App from "../../App";
 import { baseHandlers, envItem, requirements } from "../../test/fixtures";
 import { callsOf, resetTauri, setHandlers } from "../../test/tauri";
+import { ConfirmProvider } from "../ui";
 import NewBotWizard from "./NewBotWizard";
 import Onboarding from "./Onboarding";
 
@@ -269,7 +270,7 @@ describe("首次启动引导", () => {
   test("环境有必需项未通过时不能下一步；修好后可以继续", async () => {
     setHandlers({});
     const p = props({ env: [envItem({ id: "python", label: "Python 3.10+", status: "error", action: { kind: "install", label: "一键安装" } })] });
-    const { rerender } = render(<Onboarding {...p} />);
+    const { rerender } = render(<Onboarding {...p} />, { wrapper: ConfirmProvider });
     await userEvent.click(screen.getByRole("button", { name: /开始设置/ }));
     expect(p.onRecheck).toHaveBeenCalled();
     expect(screen.getByText(/还有 1 项必需环境未通过（Python 3.10\+）/)).toBeInTheDocument();
@@ -286,7 +287,7 @@ describe("首次启动引导", () => {
       requirements: requirements(),
       env: [envItem({ id: "claude", label: "Claude Code CLI", status: "ok" }), envItem({ id: "codex", label: "Codex CLI", status: "error" })],
     });
-    const { rerender } = render(<Onboarding {...p} />);
+    const { rerender } = render(<Onboarding {...p} />, { wrapper: ConfirmProvider });
     await userEvent.click(screen.getByRole("button", { name: /开始设置/ }));
     expect(screen.getByRole("button", { name: /下一步/ })).toBeEnabled();
     expect(screen.queryByText(/必需环境未通过/)).not.toBeInTheDocument();
@@ -306,9 +307,8 @@ describe("首次启动引导", () => {
       detect_legacy: { found: true, app_id: "cli_old", groups: [{ chat_id: "oc_1", name: "老群", doc_url: "" }], projects: ["demo"], bridge_running: true, task_enabled: true },
       migrate_legacy: { bot_id: "b1", warnings: ["禁用计划任务需要管理员权限"] },
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     const p = props();
-    render(<Onboarding {...p} />);
+    render(<Onboarding {...p} />, { wrapper: ConfirmProvider });
     await userEvent.click(screen.getByRole("button", { name: /开始设置/ }));
     await userEvent.click(screen.getByRole("button", { name: /下一步/ }));
     const found = await screen.findByTestId("legacy-found");
@@ -316,15 +316,19 @@ describe("首次启动引导", () => {
     expect(found).toHaveTextContent("老群");
     expect(screen.getByRole("checkbox")).toBeChecked();
 
+    // 第一次在确认框里取消：不导入
     await userEvent.click(screen.getByRole("button", { name: "从旧版导入" }));
-    expect(confirm).toHaveBeenCalledTimes(1);
+    const dlg = await screen.findByRole("dialog", { name: "结束旧版 bridge" });
+    expect(dlg).toHaveTextContent("将结束正在运行的旧版 bridge 进程");
+    await userEvent.click(within(dlg).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog", { name: "结束旧版 bridge" })).not.toBeInTheDocument();
     expect(callsOf("migrate_legacy")).toEqual([]);
 
     await userEvent.click(screen.getByRole("button", { name: "从旧版导入" }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: "结束旧版 bridge" })).getByRole("button", { name: "结束并导入" }));
     await waitFor(() => expect(callsOf("migrate_legacy")).toEqual([{ stopBridge: true }]));
     expect(await screen.findByTestId("legacy-done")).toHaveTextContent("禁用计划任务需要管理员权限");
     expect(p.onChanged).toHaveBeenCalled();
-    confirm.mockRestore();
   });
 
   test("不停旧 bridge 时不弹确认", async () => {
@@ -332,22 +336,20 @@ describe("首次启动引导", () => {
       detect_legacy: { found: true, app_id: "cli_old", groups: [], projects: [], bridge_running: false, task_enabled: false },
       migrate_legacy: { bot_id: "b1", warnings: [] },
     });
-    const confirm = vi.spyOn(window, "confirm");
-    render(<Onboarding {...props()} />);
+    render(<Onboarding {...props()} />, { wrapper: ConfirmProvider });
     await userEvent.click(screen.getByRole("button", { name: /开始设置/ }));
     await userEvent.click(screen.getByRole("button", { name: /下一步/ }));
     await screen.findByTestId("legacy-found");
     expect(screen.getByRole("checkbox")).not.toBeChecked();
     await userEvent.click(screen.getByRole("button", { name: "从旧版导入" }));
     await waitFor(() => expect(callsOf("migrate_legacy")).toEqual([{ stopBridge: false }]));
-    expect(confirm).not.toHaveBeenCalled();
-    confirm.mockRestore();
+    expect(screen.queryByRole("dialog", { name: "结束旧版 bridge" })).not.toBeInTheDocument();
   });
 
   test("没有旧版时直接到创建机器人，点新建进入向导；跳过关闭引导", async () => {
     setHandlers({ detect_legacy: { found: false, groups: [], projects: [], bridge_running: false, task_enabled: false } });
     const p = props();
-    render(<Onboarding {...p} />);
+    render(<Onboarding {...p} />, { wrapper: ConfirmProvider });
     await userEvent.click(screen.getByRole("button", { name: /开始设置/ }));
     await userEvent.click(screen.getByRole("button", { name: /下一步/ }));
     expect(await screen.findByTestId("legacy-none")).toBeInTheDocument();

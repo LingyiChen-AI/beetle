@@ -30,7 +30,13 @@ pub fn script_path(bin: &Path) -> PathBuf {
 
 fn command() -> Result<Command, String> {
     let bin = locate::find("meegle").ok_or("没有找到飞书项目 CLI（meegle），请先在「环境检测」里安装")?;
-    let script = script_path(&bin);
+    command_for(&bin)
+}
+
+/// 调用 meegle 的唯一方式（项目页、环境检测、建单都走这里）：Windows 上绕过 `meegle.cmd` 批处理外壳，
+/// 直接用 node 跑入口脚本——经 `.cmd` 调用时进程退出了管道也不关，会一直等到超时。
+pub fn command_for(bin: &std::path::Path) -> Result<Command, String> {
+    let script = script_path(bin);
     if cfg!(windows) && script.is_file() {
         let node = locate::find("node").ok_or("没有找到 Node.js")?;
         let mut c = Command::new(node);

@@ -2,7 +2,8 @@
 //! Windows 是 `.cmd` 批处理（Rust 对 `.cmd` 走 cmd.exe），其它平台是 `#!/bin/sh` 脚本并置上可执行位。
 //! 真实引擎（Claude / Codex）照常生成启动参数，`proc::spawn` 照常拉起，脚本忽略参数，
 //! 按模式回放夹具、睡眠或直接退出。`--version` 一律秒回，避免 `locate::version` 被睡眠模式卡住。
-//! 每次被调用都把收到的参数写进同目录的 `args.txt`，测试据此检查 `--resume` 等参数。
+//! 每次被调用都把收到的参数写进同目录的 `args.txt`，测试据此检查 `--resume` 等参数；
+//! 运行时配置（`BEETLE_RUNTIME` 指向的、每次运行一份的文件）内容复制到 `runtime.txt`（运行结束后原文件会被删掉）。
 //!
 //! 两边行为要一致：`cat` 对应 `type`，`sleep 60` 对应 `ping -n 61`（都是独立的孙进程，
 //! 用来验证取消 / 超时时整棵进程树都被结束）。
@@ -14,8 +15,10 @@ pub enum Mode<'a> {
     Replay { fixture: &'a Path, code: i32 },
     /// 先输出一行 init，再睡 60 秒（孙进程，被杀时一并结束）。
     Sleep,
-    /// 先把 `text` 写进 `file`（模拟 Codex 的 `-o` 最后消息文件），再回放夹具并以 `code` 退出。
-    WriteThenReplay { file: &'a Path, text: &'a str, fixture: &'a Path, code: i32 },
+    /// 先把 `text` 写进 Codex 的 `-o` 最终回复文件（运行时配置同名、扩展名 `.last.txt`），再回放夹具并以 `code` 退出。
+    WriteLastThenReplay { text: &'a str, fixture: &'a Path, code: i32 },
+    /// 参数里没有 `--resume` 时回放 `first`，有（续会话）时回放 `resumed`，都以 0 退出。
+    ReplayUnlessResume { first: &'a Path, resumed: &'a Path },
     /// 往 stderr 写 `text` 后以 `code` 退出（stdout 无输出）。
     StderrExit { text: &'a str, code: i32 },
 }
@@ -29,6 +32,11 @@ pub fn fixture_path(name: &str) -> PathBuf {
 
 pub fn args_file(dir: &Path) -> PathBuf {
     dir.join("args.txt")
+}
+
+/// 假 Agent 运行时看到的运行时配置内容。
+pub fn runtime_copy(dir: &Path) -> PathBuf {
+    dir.join("runtime.txt")
 }
 
 pub fn make(dir: &Path, mode: Mode) -> PathBuf {
@@ -50,6 +58,7 @@ pub fn make(dir: &Path, mode: Mode) -> PathBuf {
 fn cmd_script(dir: &Path, mode: Mode) -> String {
     let mut s = String::from("@echo off\r\nif \"%~1\"==\"--version\" (echo fake-agent 1.0& exit /b 0)\r\n");
     s.push_str(&format!("echo %*> \"{}\"\r\n", args_file(dir).display()));
+    s.push_str(&format!("if defined BEETLE_RUNTIME type \"%BEETLE_RUNTIME%\" > \"{}\" 2>nul\r\n", runtime_copy(dir).display()));
     match mode {
         Mode::Replay { fixture, code } => {
             s.push_str(&format!("type \"{}\"\r\nexit /b {code}\r\n", fixture.display()));
@@ -58,9 +67,16 @@ fn cmd_script(dir: &Path, mode: Mode) -> String {
             s.push_str(&format!("echo {INIT_LINE}\r\n"));
             s.push_str("ping -n 61 127.0.0.1 >nul\r\nexit /b 0\r\n");
         }
-        Mode::WriteThenReplay { file, text, fixture, code } => {
-            s.push_str(&format!("echo {text}> \"{}\"\r\n", file.display()));
+        Mode::WriteLastThenReplay { text, fixture, code } => {
+            s.push_str(&format!("echo {text}> \"%BEETLE_RUNTIME:.json=.last.txt%\"\r\n"));
             s.push_str(&format!("type \"{}\"\r\nexit /b {code}\r\n", fixture.display()));
+        }
+        Mode::ReplayUnlessResume { first, resumed } => {
+            s.push_str(&format!(
+                "echo %* | findstr /C:\"--resume\" >nul && (type \"{}\" & exit /b 0)\r\n",
+                resumed.display()
+            ));
+            s.push_str(&format!("type \"{}\"\r\nexit /b 0\r\n", first.display()));
         }
         Mode::StderrExit { text, code } => {
             s.push_str(&format!("echo {text} 1>&2\r\nexit /b {code}\r\n"));
@@ -75,6 +91,7 @@ fn sh_script(dir: &Path, mode: Mode) -> String {
     let mut s = String::from("#!/bin/sh\n");
     s.push_str("if [ \"$1\" = \"--version\" ]; then echo 'fake-agent 1.0'; exit 0; fi\n");
     s.push_str(&format!("echo \"$@\" > {}\n", path(&args_file(dir))));
+    s.push_str(&format!("[ -n \"$BEETLE_RUNTIME\" ] && cat \"$BEETLE_RUNTIME\" > {} 2>/dev/null\n", path(&runtime_copy(dir))));
     match mode {
         Mode::Replay { fixture, code } => {
             s.push_str(&format!("cat {}\nexit {code}\n", path(fixture)));
@@ -83,9 +100,16 @@ fn sh_script(dir: &Path, mode: Mode) -> String {
             s.push_str(&format!("echo {}\n", quote(INIT_LINE)));
             s.push_str("sleep 60\nexit 0\n");
         }
-        Mode::WriteThenReplay { file, text, fixture, code } => {
-            s.push_str(&format!("printf '%s\\n' {} > {}\n", quote(text), path(file)));
+        Mode::WriteLastThenReplay { text, fixture, code } => {
+            s.push_str(&format!("printf '%s\\n' {} > \"${{BEETLE_RUNTIME%.json}}.last.txt\"\n", quote(text)));
             s.push_str(&format!("cat {}\nexit {code}\n", path(fixture)));
+        }
+        Mode::ReplayUnlessResume { first, resumed } => {
+            s.push_str(&format!(
+                "case \" $* \" in *\" --resume \"*) cat {}; exit 0;; esac\ncat {}\nexit 0\n",
+                path(resumed),
+                path(first)
+            ));
         }
         Mode::StderrExit { text, code } => {
             s.push_str(&format!("printf '%s\\n' {} 1>&2\nexit {code}\n", quote(text)));

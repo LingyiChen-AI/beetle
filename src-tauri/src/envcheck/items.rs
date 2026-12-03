@@ -225,7 +225,8 @@ fn check_meegle_login(it: EnvItem, p: &dyn Probe) -> EnvItem {
             }
         }
         Ok(_) => set(it, Status::Error, "未登录或登录已过期", act(ActionKind::Login, "去登录")),
-        Err(e) => set(it, Status::Warn, format!("无法确认登录状态：{e}"), act(ActionKind::Login, "去登录")),
+        // 超时、跑不起来不等于没登录：只提示稍后重查，不催用户重新登录
+        Err(e) => set(it, Status::Warn, format!("暂时确认不了登录状态（{e}），可能正在刷新登录，稍后点「重新检查」"), None),
     }
 }
 

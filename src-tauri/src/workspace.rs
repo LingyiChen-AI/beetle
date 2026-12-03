@@ -1,6 +1,10 @@
 //! 群工作目录准备：每次运行前把模板、技能、禁止规则和运行时配置写进
 //! `workspaces_dir()/<bot.id>/<group.slug>/`。
 //!
+//! 同一个群可以同时有多次运行（并发只受机器人「同时运行数」限制），所以：
+//! - 准备过程整体加进程内锁，文件只在内容变化时才写、多余的才删，不会把别的运行正在用的技能目录整个删掉重建；
+//! - 运行时配置（带本次触发消息）每次运行单独一份：`.beetle/runtime/<run_id>.json`，运行结束由 runner 删除。
+//!
 //! Step 0 核实结论（codex-cli 0.167.0，2026-11-19，本机）：
 //! - AGENTS.md：Codex 的标准项目说明文件，工作目录下的 `AGENTS.md` 会被读入（官方约定；本机未跑模型实测）。
 //! - 项目级 skill 目录：`<项目>/.agents/skills/<name>/SKILL.md`（`~/.agents/skills` 是 Codex / Copilot / Gemini 共用的
@@ -31,6 +35,8 @@ pub struct Interpreters {
 /// 本次触发的消息信息，写进运行时配置给 p2p_context 等脚本校验用。
 #[derive(Debug, Clone)]
 pub struct TriggerInfo {
+    /// 运行记录 id：运行时配置按它分文件，同群并发的运行互不覆盖。
+    pub run_id: String,
     pub message_id: String,
     /// 机器人应用命名空间的 open_id，和 owner_open_id（lark-cli 命名空间）不可比，只作记录。
     pub sender_open_id: String,
@@ -82,11 +88,76 @@ fn io<T>(what: &str, r: std::io::Result<T>) -> Result<T, String> {
     r.map_err(|e| format!("{what}失败：{e}"))
 }
 
+/// 写文件；内容没变就不动（同群并发时别的运行可能正在读它）。
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
+    write_bytes(path, text.as_bytes())
+}
+
+fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    if std::fs::read(path).is_ok_and(|old| old == data) {
+        return Ok(());
+    }
     if let Some(dir) = path.parent() {
         io(&format!("创建目录 {}", dir.display()), std::fs::create_dir_all(dir))?;
     }
-    io(&format!("写入 {}", path.display()), std::fs::write(path, text))
+    io(&format!("写入 {}", path.display()), std::fs::write(path, data))
+}
+
+/// 把 `src` 同步成 `dst`：内容变了的才写，`dst` 里多出来的文件 / 目录删掉（`__pycache__` 留着，Python 自己管）。
+fn mirror_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    io(&format!("创建目录 {}", dst.display()), std::fs::create_dir_all(dst))?;
+    let mut keep = std::collections::HashSet::new();
+    for entry in io(&format!("读取目录 {}", src.display()), std::fs::read_dir(src))? {
+        let entry = io("读取目录项", entry)?;
+        let name = entry.file_name();
+        let (from, to) = (entry.path(), dst.join(&name));
+        if from.is_dir() {
+            if to.is_file() {
+                io(&format!("删除 {}", to.display()), std::fs::remove_file(&to))?;
+            }
+            mirror_dir(&from, &to)?;
+        } else {
+            if to.is_dir() {
+                io(&format!("删除 {}", to.display()), std::fs::remove_dir_all(&to))?;
+            }
+            write_bytes(&to, &io(&format!("读取 {}", from.display()), std::fs::read(&from))?)?;
+        }
+        keep.insert(name);
+    }
+    for entry in io(&format!("读取目录 {}", dst.display()), std::fs::read_dir(dst))? {
+        let entry = io("读取目录项", entry)?;
+        let name = entry.file_name();
+        if keep.contains(&name) || name == "__pycache__" {
+            continue;
+        }
+        let path = entry.path();
+        let r = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        io(&format!("删除 {}", path.display()), r)?;
+    }
+    Ok(())
+}
+
+/// 同一进程内同时只准备一个工作目录（同群并发的两次运行不会交错写同一批文件）。
+static PREPARE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 每次运行的运行时配置目录。
+const RUNTIME_DIR: &str = ".beetle/runtime";
+/// 运行时配置超过这么久还在（运行异常中断没删掉）就清理。
+const RUNTIME_STALE: std::time::Duration = std::time::Duration::from_secs(2 * 24 * 3600);
+
+/// 运行结束后删掉本次运行的运行时配置（runner 调用；删不掉也不影响结果，下次准备时按时间清理）。
+pub fn remove_runtime(runtime_json: &Path) {
+    let _ = std::fs::remove_file(runtime_json);
+}
+
+fn prune_runtime(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > RUNTIME_STALE);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 pub(crate) fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
@@ -141,6 +212,7 @@ fn path_rules(code_cache: &Path) -> Vec<String> {
         "/CLAUDE.md",
         "/AGENTS.md",
         "/beetle.runtime.json",
+        "/.beetle/**",
     ]
     .iter()
     .map(|t| format!("Edit({t})"))
@@ -176,7 +248,7 @@ fn codex_rules(deny: &[String]) -> String {
 fn agy_guard_rules(dir: &Path, deny: &[String], code_cache: &Path) -> crate::agy_guard::GuardRules {
     let ws = fwd(dir);
     let ws = ws.trim_end_matches('/');
-    let mut protect: Vec<String> = [".claude", ".codex", ".agents", "CLAUDE.md", "AGENTS.md", "beetle.runtime.json"]
+    let mut protect: Vec<String> = [".claude", ".codex", ".agents", "CLAUDE.md", "AGENTS.md", "beetle.runtime.json", ".beetle"]
         .iter()
         .map(|t| format!("{ws}/{t}"))
         .collect();
@@ -257,19 +329,29 @@ fn runtime_value(cfg: &AppConfig, group: &Group, trigger: &TriggerInfo) -> Value
 
 /// 把启用的技能和 `_shared` 复制到 `<root>`，SKILL.md 里的占位符渲染掉。先清空 `<root>`，所以停用的技能会被删掉。
 fn install_skills(root: &Path, enabled: &[String], interp: &Interpreters) -> Result<(), String> {
-    if root.exists() {
-        io(&format!("清理 {}", root.display()), std::fs::remove_dir_all(root))?;
-    }
-    io(&format!("创建 {}", root.display()), std::fs::create_dir_all(root))?;
+    // 先在临时目录里生成完整内容，再同步过去：只改有变化的文件，正在用这些技能的其它运行不受影响
+    let staging = root.with_file_name(format!(
+        ".{}.staging-{}",
+        root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let built = build_skills(&staging, root, enabled, interp).and_then(|_| mirror_dir(&staging, root));
+    let _ = std::fs::remove_dir_all(&staging);
+    built
+}
+
+/// 在 `staging` 里生成技能目录；SKILL.md 里的 `{{SKILL_DIR}}` 按最终位置 `root` 渲染。
+fn build_skills(staging: &Path, root: &Path, enabled: &[String], interp: &Interpreters) -> Result<(), String> {
+    io(&format!("创建 {}", staging.display()), std::fs::create_dir_all(staging))?;
     let src_root = skills::builtin_dir();
-    copy_dir(&src_root.join("_shared"), &root.join("_shared"))?;
+    copy_dir(&src_root.join("_shared"), &staging.join("_shared"))?;
     for name in enabled {
-        let dst = root.join(name);
+        let (dst, final_dir) = (staging.join(name), root.join(name));
         copy_dir(&skills::skill_dir(name).ok_or_else(|| format!("找不到技能：{name}"))?, &dst)?;
         let md_path = dst.join("SKILL.md");
         let md = io(&format!("读取 {}", md_path.display()), std::fs::read_to_string(&md_path))?;
         let mut vars = TemplateVars::default();
-        vars.0.insert("SKILL_DIR", fwd(&dst));
+        vars.0.insert("SKILL_DIR", fwd(&final_dir));
         vars.0.insert("PYTHON", fwd(&interp.python));
         vars.0.insert("NODE", fwd(&interp.node));
         vars.0.insert("BEETLE_EXE", beetle_exe());
@@ -295,6 +377,7 @@ pub fn prepare(
         }
     }
 
+    let _guard = PREPARE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = paths::workspaces_dir().join(&bot.id).join(&group.slug);
     io("创建工作目录", std::fs::create_dir_all(dir.join("reports")))?;
 
@@ -344,7 +427,12 @@ pub fn prepare(
     let _ = std::fs::remove_file(dir.join(".codex").join("rules").join("bug-patrol.rules"));
     let _ = std::fs::remove_file(dir.join("bug-patrol.runtime.json"));
 
-    let runtime_json = dir.join("beetle.runtime.json");
+    // 旧版本每群共用一份运行时配置，现在按运行分文件；留着的旧文件删掉，免得 Agent 读到过期内容
+    let _ = std::fs::remove_file(dir.join("beetle.runtime.json"));
+    let runtime_dir = dir.join(RUNTIME_DIR);
+    prune_runtime(&runtime_dir);
+    check_segment("运行 id", &trigger.run_id)?;
+    let runtime_json = runtime_dir.join(format!("{}.json", trigger.run_id));
     write_file(
         &runtime_json,
         &serde_json::to_string_pretty(&runtime_value(cfg, group, trigger))
@@ -391,7 +479,7 @@ mod tests {
         };
         let bot = Bot::new_default("b1", "机器人", "cli_x");
         let interp = Interpreters { python: PathBuf::from("C:\\Py\\python.exe"), node: PathBuf::from("node") };
-        let trig = TriggerInfo { message_id: "om_1".into(), sender_open_id: "ou_bot_ns".into(), is_owner: true };
+        let trig = TriggerInfo { run_id: "run_1".into(), message_id: "om_1".into(), sender_open_id: "ou_bot_ns".into(), is_owner: true };
         (cfg, bot, group, interp, trig)
     }
 
@@ -414,6 +502,44 @@ mod tests {
                 max_rows: 200,
             }),
         }
+    }
+
+    #[test]
+    fn concurrent_runs_in_same_group_get_own_runtime_and_keep_files() {
+        // 同一个群两次运行：运行时配置各一份（带各自的触发消息），第二次准备不会删掉第一次正在用的技能文件
+        let _h = test_home();
+        let (cfg, mut bot, group, interp, trig) = fixture();
+        bot.skills = vec!["issue-record".into()];
+        let a = prepare(&cfg, &bot, &group, &interp, &trig).unwrap();
+        let skill_md = a.dir.join(".claude/skills/issue-record/SKILL.md");
+        let before = std::fs::metadata(&skill_md).unwrap().modified().unwrap();
+        // 第一个运行期间 Python 生成的缓存和 Agent 写的报告都不能被清掉
+        std::fs::create_dir_all(a.dir.join(".claude/skills/_shared/__pycache__")).unwrap();
+        std::fs::write(a.dir.join(".claude/skills/_shared/__pycache__/x.pyc"), "c").unwrap();
+        std::fs::write(a.dir.join("reports/r1.md"), "报告").unwrap();
+        // 技能目录里多出来的旧文件要删
+        std::fs::write(a.dir.join(".claude/skills/issue-record/stale.txt"), "旧").unwrap();
+
+        let mut trig2 = trig.clone();
+        trig2.run_id = "run_2".into();
+        trig2.message_id = "om_2".into();
+        let b = prepare(&cfg, &bot, &group, &interp, &trig2).unwrap();
+        assert_eq!(a.dir, b.dir, "同群共用工作目录");
+        assert_ne!(a.runtime_json, b.runtime_json);
+        assert!(a.runtime_json.ends_with(".beetle/runtime/run_1.json"), "{:?}", a.runtime_json);
+        let ra: Value = serde_json::from_str(&read(&a.runtime_json)).unwrap();
+        let rb: Value = serde_json::from_str(&read(&b.runtime_json)).unwrap();
+        assert_eq!((ra["trigger_message_id"].as_str(), rb["trigger_message_id"].as_str()), (Some("om_1"), Some("om_2")));
+        assert_eq!(std::fs::metadata(&skill_md).unwrap().modified().unwrap(), before, "内容没变的文件不重写");
+        assert!(a.dir.join(".claude/skills/_shared/__pycache__/x.pyc").exists());
+        assert!(a.dir.join("reports/r1.md").exists());
+        assert!(!a.dir.join(".claude/skills/issue-record/stale.txt").exists(), "多余文件被清理");
+        assert!(!a.dir.join("beetle.runtime.json").exists(), "不再写共用的运行时配置");
+        let staging_left = std::fs::read_dir(a.dir.join(".claude")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("staging"));
+        assert!(!staging_left, "临时目录要删掉");
+        // 运行结束删自己的那份，不影响另一份
+        remove_runtime(&a.runtime_json);
+        assert!(!a.runtime_json.exists() && b.runtime_json.exists());
     }
 
     #[test]
@@ -632,7 +758,8 @@ mod tests {
         let aliases: Vec<&str> = rt["dbs"].as_array().unwrap().iter().map(|d| d["alias"].as_str().unwrap()).collect();
         assert_eq!(aliases, ["demo_config", "other_db"]);
         assert_eq!((rt["all_projects"].clone(), rt["preferred_projects"].clone()), (json!(true), json!(["demo"])));
-        let dir = paths::workspaces_dir().join(&bot.id).join(&group.slug);
+        let _guard = PREPARE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = paths::workspaces_dir().join(&bot.id).join(&group.slug);
         let md = read(&dir.join("CLAUDE.md"));
         assert!(md.contains(crate::templates::AUTO_LOCATE_HINT) && md.contains("`demo`【本群常用】") && md.contains("`other`："));
     }

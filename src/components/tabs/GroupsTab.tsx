@@ -15,7 +15,7 @@ import {
 } from "../../api";
 import { isToday, relTime } from "../../format";
 import { Switch, useToast } from "../common";
-import { Checkbox, ChipMultiSelect, EmptyState, HelpTip, Modal } from "../ui";
+import { Checkbox, ChipMultiSelect, EmptyState, HelpTip, Modal, useConfirm } from "../ui";
 
 /** 「谁能触发」的选项文字（概览、向导、群 tab 共用）。 */
 export const TRIGGER_LABEL: Record<Trigger, string> = { owner: "仅机器人主人", all: "群内所有人" };
@@ -62,6 +62,7 @@ function GroupCard({
   onGoProjects?: () => void;
 }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [editing, setEditing] = useState(!!isNew);
   const [g, setG] = useState<Group>(group);
   const [error, setError] = useState<string | null>(null);
@@ -83,7 +84,13 @@ function GroupCard({
   };
 
   const remove = async () => {
-    if (!window.confirm(`确定把群「${group.name}」从这个机器人移除吗？群工作目录和记录文档不会删除。`)) return;
+    const ok = await confirm({
+      title: "移除群",
+      message: `确定把群「${group.name}」从这个机器人移除吗？群工作目录和记录文档不会删除。`,
+      confirmText: "移除",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await removeGroup(botId, group.chat_id);
       toast(`已移除群「${group.name}」`, "warn");

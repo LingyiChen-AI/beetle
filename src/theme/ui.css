@@ -101,6 +101,12 @@
   .ui-modal-sub { color: var(--muted); font-size: 12px; line-height: 18px; margin-top: 2px; }
   .ui-modal-f { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); flex: none; background: color-mix(in srgb, var(--card2) 40%, transparent); }
 
+  /* 确认框：正文保留换行；危险操作图标和确认按钮用红色（确认按钮实心，和普通的描边 btn-danger 区分） */
+  .ui-confirm-msg { font-size: 13px; line-height: 1.7; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+  .ui-confirm-danger .ui-modal-ic { background: var(--danger-soft); color: var(--danger-fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent); }
+  .ui-confirm-danger .ui-modal-f .btn-danger { background: var(--danger); border-color: var(--danger); color: var(--on-danger); font-weight: 600; }
+  .ui-confirm-danger .ui-modal-f .btn-danger:hover { background: color-mix(in srgb, var(--danger) 85%, black); border-color: color-mix(in srgb, var(--danger) 85%, black); box-shadow: 0 0 16px color-mix(in srgb, var(--danger) 30%, transparent); }
+
   /* ───────── 提示 ───────── */
   .ui-tip { position: fixed; z-index: 130; max-width: 380px; padding: 5px 9px; border-radius: 6px; background: var(--popover); border: 1px solid var(--border); color: var(--fg); font-size: 12px; line-height: 1.5; box-shadow: var(--shadow-toast); pointer-events: none; animation: fade 0.12s ease; word-break: break-all; white-space: pre-wrap; }
 

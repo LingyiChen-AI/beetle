@@ -32,6 +32,8 @@ export function Modal({
   strongOverlay,
   bodyStyle,
   bodyClassName,
+  className,
+  ariaDescribedBy,
   testId,
 }: {
   title?: ReactNode;
@@ -55,6 +57,10 @@ export function Modal({
   strongOverlay?: boolean;
   bodyStyle?: CSSProperties;
   bodyClassName?: string;
+  /** 追加到弹窗本体上的类名 */
+  className?: string;
+  /** 描述弹窗内容的元素 id（如确认框的正文） */
+  ariaDescribedBy?: string;
   testId?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -148,8 +154,9 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={label}
+        aria-describedby={ariaDescribedBy}
         tabIndex={-1}
-        className="modal ui-modal flex flex-col"
+        className={`modal ui-modal flex flex-col ${className ?? ""}`}
         style={{ width, height, maxHeight: "calc(100vh - 80px)" }}
         data-testid={testId}
         onKeyDown={trap}

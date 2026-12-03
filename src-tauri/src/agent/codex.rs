@@ -1,6 +1,6 @@
 //! Codex 引擎（codex-cli 0.167.0，2026-11-19 本机实测）。
 //!
-//! 启动参数：`exec --json --skip-git-repo-check -C <ws> -o <ws>/.beetle-last.txt
+//! 启动参数：`exec --json --skip-git-repo-check -C <ws> -o <ws>/.beetle/runtime/<run_id>.last.txt
 //! -c approval_policy="never" -s workspace-write -c sandbox_workspace_write.network_access=true -`
 //! 全部被真实 CLI 接受，与任务书一致，无需修正。续聊是 `exec [以上选项] resume <id> -`：
 //! `exec resume` 子命令自己没有 `-C` / `-s`，所以这些选项必须写在 `resume` 之前（实测可续上同一 thread）。
@@ -38,7 +38,8 @@ use std::path::{Path, PathBuf};
 
 pub struct Codex;
 
-const LAST_MESSAGE_NAME: &str = ".beetle-last.txt";
+/// 最终回复文件：运行时配置同名换扩展名，如 `.beetle/runtime/<run_id>.last.txt`。
+const LAST_MESSAGE_EXT: &str = "last.txt";
 
 impl AgentEngine for Codex {
     fn engine(&self) -> Engine {
@@ -47,7 +48,8 @@ impl AgentEngine for Codex {
 
     fn launch(&self, program: &Path, req: &AgentRequest) -> LaunchSpec {
         let ws = req.workspace.to_string_lossy().replace('\\', "/");
-        let last = format!("{}/{LAST_MESSAGE_NAME}", ws.trim_end_matches('/'));
+        // 最终回复文件跟着本次运行的运行时配置走（同群并发的运行各写各的）
+        let last = req.runtime_json.with_extension(LAST_MESSAGE_EXT).to_string_lossy().replace('\\', "/");
         let mut args: Vec<String> = [
             "exec",
             "--json",
@@ -203,7 +205,7 @@ mod tests {
         assert!(!ev.iter().any(|e| matches!(e, AgentEvent::Final(_))), "{ev:?}");
         assert!(ev.iter().any(|e| matches!(e, AgentEvent::Step { kind: StepKind::Thinking, .. })));
         let dir = tempfile::tempdir().unwrap();
-        let spec = Codex.launch(Path::new("codex"), &AgentRequest { model: None, workspace: dir.path().into(), ..req(None) });
+        let spec = Codex.launch(Path::new("codex"), &AgentRequest { model: None, workspace: dir.path().into(), runtime_json: dir.path().join("run_1.json"), ..req(None) });
         let f = spec.last_message_file.clone().unwrap();
         assert_eq!(Codex.final_from_files(&spec), None, "文件不存在时没有最终答案");
         std::fs::write(&f, "OK\n").unwrap();
@@ -232,7 +234,7 @@ mod tests {
         let spec = Codex.launch(Path::new("codex"), &req(None));
         let ws = "C:/ws/bot/g";
         let expect: Vec<String> = [
-            "exec", "--json", "--skip-git-repo-check", "-C", ws, "-o", "C:/ws/bot/g/.beetle-last.txt",
+            "exec", "--json", "--skip-git-repo-check", "-C", ws, "-o", "C:/ws/bot/g/beetle.runtime.last.txt",
             "-c", "approval_policy=\"never\"", "-s", "workspace-write",
             "-c", "sandbox_workspace_write.network_access=true", "-",
         ]
@@ -240,7 +242,7 @@ mod tests {
         assert_eq!(spec.args, expect);
         assert_eq!(spec.stdin, "查一下");
         assert_eq!(spec.cwd, PathBuf::from(ws));
-        assert_eq!(spec.last_message_file, Some(PathBuf::from("C:/ws/bot/g/.beetle-last.txt")));
+        assert_eq!(spec.last_message_file, Some(PathBuf::from("C:/ws/bot/g/beetle.runtime.last.txt")));
     }
 
     #[test]

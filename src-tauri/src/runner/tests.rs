@@ -59,6 +59,7 @@ fn input(engine: Engine) -> RunInput {
         root_id: None,
         time: "2026-11-19 10:00".into(),
         pr_url: None,
+        followup: None,
     };
     RunInput {
         run_id: uuid::Uuid::new_v4().to_string(),
@@ -110,10 +111,11 @@ async fn replied_run_records_steps_and_final() {
     let launch = steps.iter().find(|s| s.kind == StepKind::Launch).unwrap();
     assert!(launch.detail.ends_with("· 模型 默认"), "没指定模型时写「默认」：{}", launch.detail);
     // 运行时配置带的是本次的触发消息
-    let rt: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(paths::workspaces_dir().join("b1/test-group/beetle.runtime.json")).unwrap(),
-    )
-    .unwrap();
+    let rt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fake_agent::runtime_copy(env.dir.path())).unwrap()).unwrap();
+    // 每次运行一份，运行结束删掉
+    let rt_dir = paths::workspaces_dir().join("b1/test-group/.beetle/runtime");
+    assert!(std::fs::read_dir(&rt_dir).map(|d| d.count()).unwrap_or(0) == 0, "运行结束后运行时配置已删除");
     assert_eq!(rt["trigger_message_id"], "om_trigger_42");
     assert_eq!(rt["trigger_sender_open_id"], "ou_sender_7");
     assert_eq!(rt["trigger_is_owner"], false);
@@ -347,6 +349,7 @@ async fn session_id_saved_for_resume() {
     assert!(args.contains("--resume prev-session-1"), "{args}");
 }
 
+/// 旧版本每群共用的 Codex 最终回复文件：现在按运行分文件，旧文件里的内容不能被当成这次的答案。
 fn codex_last_file() -> PathBuf {
     paths::workspaces_dir().join("b1").join("test-group").join(".beetle-last.txt")
 }
@@ -354,9 +357,8 @@ fn codex_last_file() -> PathBuf {
 #[tokio::test]
 async fn codex_final_comes_from_last_message_file() {
     let env = env();
-    let last = codex_last_file();
     let fx = fixture_path("codex-ok.jsonl");
-    let mode = Mode::WriteThenReplay { file: &last, text: "codex answer api_key=abcdefgh123", fixture: &fx, code: 0 };
+    let mode = Mode::WriteLastThenReplay { text: "codex answer api_key=abcdefgh123", fixture: &fx, code: 0 };
     let deps = deps(&env, Some(fake_agent::make(env.dir.path(), mode)));
     let (rec, out, _) = run(input(Engine::Codex), &deps, CancellationToken::new()).await;
     assert_eq!(out, Outcome::Replied("codex answer api_key=[REDACTED]".into()));
@@ -366,9 +368,8 @@ async fn codex_final_comes_from_last_message_file() {
 #[tokio::test]
 async fn codex_nonzero_exit_ignores_last_message_file() {
     let env = env();
-    let last = codex_last_file();
     let fx = fixture_path("codex-ok.jsonl");
-    let mode = Mode::WriteThenReplay { file: &last, text: "half answer", fixture: &fx, code: 1 };
+    let mode = Mode::WriteLastThenReplay { text: "half answer", fixture: &fx, code: 1 };
     let deps = deps(&env, Some(fake_agent::make(env.dir.path(), mode)));
     let (rec, out, _) = run(input(Engine::Codex), &deps, CancellationToken::new()).await;
     assert!(matches!(&out, Outcome::Failed(r) if !r.contains("half answer")), "{out:?}");

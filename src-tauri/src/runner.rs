@@ -256,6 +256,7 @@ async fn execute<F: Fn(&StepRecord)>(
 
     // 工作目录（运行时配置带本次触发消息）与 Agent 要写的工作区外目录。
     let trigger = TriggerInfo {
+        run_id: rec.id.clone(),
         message_id: ctx.trigger_message_id.clone(),
         sender_open_id: ctx.sender_open_id.clone(),
         is_owner: ctx.is_owner,
@@ -264,6 +265,8 @@ async fn execute<F: Fn(&StepRecord)>(
         Ok(ws) => ws,
         Err(e) => return Outcome::Failed(format!("准备工作目录失败：{e}")),
     };
+    // 本次运行的运行时配置（和 Codex 的最终回复文件）在函数返回时删掉，同群并发的运行各用各的
+    let _runtime_cleanup = RuntimeCleanup(ws.runtime_json.clone());
     let extra_writable_dirs = vec![cfg.code_cache_dir()];
     for d in &extra_writable_dirs {
         if let Err(e) = std::fs::create_dir_all(d) {
@@ -399,3 +402,13 @@ async fn execute<F: Fn(&StepRecord)>(
 pub(crate) mod fake_agent;
 #[cfg(test)]
 mod tests;
+
+/// 运行结束时删掉本次运行的运行时配置文件和 Codex 最终回复文件。
+struct RuntimeCleanup(std::path::PathBuf);
+
+impl Drop for RuntimeCleanup {
+    fn drop(&mut self) {
+        workspace::remove_runtime(&self.0);
+        workspace::remove_runtime(&self.0.with_extension("last.txt"));
+    }
+}

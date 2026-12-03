@@ -267,7 +267,7 @@ def test_related_field_maps_name_to_work_item_id(tmp_path):
     code, out, err = run_main(tmp_path, cli, project=proj, extra=["--field", "工单发现版本=V2.4.2"])
     assert code == 0, err
     f = cli.created_fields()
-    assert f["field_3d90a0"] == 7165839476
+    assert f["field_3d90a0"] == "7165839476"  # 接口要求 field_value 是字符串
     assert "[注意]" not in out and "注意：" not in f["description"]
 
 
@@ -278,13 +278,13 @@ def test_related_field_falls_back_to_latest_version_with_note(tmp_path):
     code, out, err = run_main(tmp_path, cli, project=proj, extra=["--field", "工单发现版本=2.4.4"])
     assert code == 0, err
     f = cli.created_fields()
-    assert f["field_3d90a0"] == 7100000001
+    assert f["field_3d90a0"] == "7100000001"
     assert "「工单发现版本」填的「2.4.4」在飞书项目里没有，先填了最新的 2.4.10，请人工核对" in out
     assert "注意：「工单发现版本」填的「2.4.4」" in f["description"]
     # 没传 → 同样填最新
     cli = FakeRelCli()
     code, out, _ = run_main(tmp_path, cli, project=proj)
-    assert code == 0 and cli.created_fields()["field_3d90a0"] == 7100000001
+    assert code == 0 and cli.created_fields()["field_3d90a0"] == "7100000001"
     assert "没有给值" in out
 
 
@@ -317,8 +317,8 @@ def test_fixed_related_version_sent_as_number(tmp_path):
     code, _, err = run_main(tmp_path, cli, project={"record": {"meegle": True}, "meegle": cfg})
     assert code == 0, err
     f = cli.created_fields()
-    assert f["field_3d90a0"] == 7165839476
-    assert f["discovery_version"] == "[7165839476]"
+    assert f["field_3d90a0"] == "7165839476"
+    assert f["discovery_version"] == '["7165839476"]'
 
 
 def test_optional_fields_skipped_when_not_given(tmp_path):
@@ -339,5 +339,15 @@ def test_optional_fields_skipped_when_not_given(tmp_path):
     code, _, err = run_main(tmp_path, cli, project=proj, extra=["--field", "工单发现版本=2.4.2", "--field", "严重程度=致命", "--field", "发现版本=2.4.3"])
     assert code == 0, err
     f = cli.created_fields()
-    assert f["severity"] == "s1" and f["discovery_version"] == "[7172825369]"
+    assert f["severity"] == "s1" and f["discovery_version"] == '["7172825369"]'
     assert "严重程度=<致命；选填，不确定就不传>" in bm.describe_plan("demo", proj)
+
+
+def test_cli_error_compacted_to_one_line():
+    raw = """{
+  "data": null,
+  "error": {"code": "SERVER_CALL_FAILED", "message": "argument arguments.fields[6].field_value must be string, got number"},
+  "meta": {"logid": "LOG1"}
+}"""
+    assert bm._error_line(raw) == "argument arguments.fields[6].field_value must be string, got number（logid LOG1）"
+    assert bm._error_line("plain\nerror  text") == "plain error text"

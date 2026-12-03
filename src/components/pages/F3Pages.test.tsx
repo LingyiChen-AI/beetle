@@ -7,6 +7,7 @@ import { callsOf, emitEvent, resetTauri, setHandlers } from "../../test/tauri";
 import type { CatalogEntry } from "../../api";
 import { AppearanceProvider } from "../../theme/appearance";
 import { ToastProvider } from "../common";
+import { ConfirmProvider } from "../ui";
 import EnvPage from "./EnvPage";
 import { clearMeegleCache } from "./MeegleFields";
 import ProjectsPage from "./ProjectsPage";
@@ -18,6 +19,13 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../../test/tauri")).
 vi.mock("@tauri-apps/api/window", async () => (await import("../../test/tauri")).windowMock);
 vi.mock("@tauri-apps/api/app", async () => (await import("../../test/tauri")).appMock);
 vi.mock("@tauri-apps/plugin-opener", async () => (await import("../../test/tauri")).openerMock);
+
+/** 在应用内确认框（标题 title）里点确认按钮。 */
+async function acceptConfirm(title: string, button: string) {
+  const dlg = await screen.findByRole("dialog", { name: title });
+  await userEvent.click(within(dlg).getByRole("button", { name: button }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: title })).not.toBeInTheDocument());
+}
 
 beforeEach(() => resetTauri());
 
@@ -32,7 +40,7 @@ const skill = (name: string, display_name: string, builtin = true) => ({ name, d
 describe("项目页", () => {
   test("显示项目卡片；添加项目调用 save_project", async () => {
     setHandlers({ list_projects: projectsView(), save_project: undefined });
-    render(<ProjectsPage />);
+    render(<ProjectsPage />, { wrapper: ConfirmProvider });
     const card = await screen.findByTestId("project-demo");
     expect(card).toHaveTextContent("gitee.com/a/demo.git");
     expect(card).toHaveTextContent("demo_config");
@@ -67,7 +75,7 @@ describe("项目页", () => {
       save_project: undefined,
       check_issue_token: { platform: "gitee", platform_label: "Gitee", repo: "team/issues", token_env: "MY_TOKEN", detected: true, user: "demo-user", error: null },
     });
-    render(<ProjectsPage />);
+    render(<ProjectsPage />, { wrapper: ConfirmProvider });
     const card = await screen.findByTestId("project-demo");
     expect(within(card).getByTestId("record-summary-demo")).toHaveTextContent("Gitee issue · a/demo");
     expect(within(card).getByTestId("record-summary-demo")).toHaveTextContent("飞书文档");
@@ -110,7 +118,7 @@ describe("项目页", () => {
       save_project: undefined,
       check_issue_token: { platform: "github", platform_label: "GitHub", repo: "o/r", token_env: "GITHUB_TOKEN", detected: false, user: null, error: "未检测到环境变量 GITHUB_TOKEN" },
     });
-    render(<ProjectsPage />);
+    render(<ProjectsPage />, { wrapper: ConfirmProvider });
     await screen.findByTestId("project-demo");
     await userEvent.click(screen.getByRole("button", { name: "添加项目" }));
     const form = screen.getByTestId("project-form-new");
@@ -137,13 +145,15 @@ describe("项目页", () => {
 
   test("编辑、设为默认、删除", async () => {
     setHandlers({ list_projects: projectsView(), save_project: undefined, set_default_projects: undefined, remove_project: undefined });
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(<ProjectsPage />);
+    render(<ProjectsPage />, { wrapper: ConfirmProvider });
     const card = await screen.findByTestId("project-demo");
     await userEvent.click(within(card).getByRole("button", { name: /设为默认/ }));
     expect(callsOf("set_default_projects")).toEqual([{ names: ["demo"] }]);
 
     await userEvent.click(within(card).getByRole("button", { name: "删除 demo" }));
+    expect(callsOf("remove_project")).toEqual([]);
+    await acceptConfirm("删除项目", "删除");
+    await waitFor(() => expect(callsOf("remove_project")).toEqual([{ name: "demo" }]));
     expect(callsOf("remove_project")).toEqual([{ name: "demo" }]);
 
     await userEvent.click(within(await screen.findByTestId("project-demo")).getByRole("button", { name: "编辑 demo" }));
@@ -157,7 +167,7 @@ describe("项目页", () => {
 
   test("关联数据源是开关式标签：选中 / 未选中用 aria-pressed 区分", async () => {
     setHandlers({ list_projects: projectsView() });
-    render(<ProjectsPage />);
+    render(<ProjectsPage />, { wrapper: ConfirmProvider });
     await userEvent.click(within(await screen.findByTestId("project-demo")).getByRole("button", { name: "编辑 demo" }));
     const form = screen.getByTestId("project-form-demo");
     const chip = within(form).getByRole("button", { name: "demo_config" });
@@ -168,7 +178,7 @@ describe("项目页", () => {
 
   test("后端报错就近显示", async () => {
     setHandlers({ list_projects: projectsView(), save_project: () => Promise.reject("项目名不合法") });
-    render(<ProjectsPage />);
+    render(<ProjectsPage />, { wrapper: ConfirmProvider });
     await userEvent.click(within(await screen.findByTestId("project-demo")).getByRole("button", { name: "编辑 demo" }));
     await userEvent.click(within(screen.getByTestId("project-form-demo")).getByRole("button", { name: "保存项目" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("项目名不合法");
@@ -177,7 +187,7 @@ describe("项目页", () => {
   test("页面不再有库别名表；项目引用的数据源已删除时标出来、可取消", async () => {
     setHandlers({ list_projects: { ...projectsView(), dbs: {} } });
     const onGo = vi.fn();
-    render(<ProjectsPage onGoDataSources={onGo} />);
+    render(<ProjectsPage onGoDataSources={onGo} />, { wrapper: ConfirmProvider });
     await screen.findByTestId("project-demo");
     expect(screen.queryByLabelText("新库别名")).toBeNull();
     expect(screen.queryByText("库别名")).toBeNull();
@@ -191,7 +201,7 @@ describe("项目页", () => {
   test("没有任何数据源选项时，点「去数据源页添加」跳转", async () => {
     setHandlers({ list_projects: { projects: {}, dbs: {}, default_projects: [] } });
     const onGo = vi.fn();
-    render(<ProjectsPage onGoDataSources={onGo} />);
+    render(<ProjectsPage onGoDataSources={onGo} />, { wrapper: ConfirmProvider });
     // 没有项目时页头和空状态各有一个「添加项目」
     await userEvent.click((await screen.findAllByRole("button", { name: "添加项目" }))[0]);
     await userEvent.click(within(screen.getByTestId("project-form-new")).getByRole("button", { name: "去数据源页添加" }));
@@ -219,7 +229,9 @@ describe("技能中心", () => {
   const renderPage = () =>
     render(
       <ToastProvider>
-        <SkillsPage env={env()} />
+        <ConfirmProvider>
+          <SkillsPage env={env()} />
+        </ConfirmProvider>
       </ToastProvider>,
     );
 
@@ -283,7 +295,6 @@ describe("技能中心", () => {
   });
 
   test("按位置卸载调用 catalog_uninstall；更新调用 catalog_install 单个位置；卸载失败就近显示", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     let failUninstall = false;
     setHandlers({
       catalog_list: [entry({ installed: { claude: "0.9.0", codex: "1.0.0" }, update_available: { claude: true, codex: false } })],
@@ -293,7 +304,8 @@ describe("技能中心", () => {
     renderPage();
     const card = await screen.findByTestId("catalog-bug-hunt");
     await userEvent.click(within(card).getByRole("button", { name: "从 Codex 卸载" }));
-    expect(callsOf("catalog_uninstall")).toEqual([{ name: "bug-hunt", target: "codex" }]);
+    await acceptConfirm("卸载技能", "卸载");
+    await waitFor(() => expect(callsOf("catalog_uninstall")).toEqual([{ name: "bug-hunt", target: "codex" }]));
 
     // 操作进行中按钮会禁用，等刷新完成再点下一个
     const btn = (name: string) => within(screen.getByTestId("catalog-bug-hunt")).getByRole("button", { name });
@@ -306,6 +318,7 @@ describe("技能中心", () => {
     await waitFor(() => expect(callsOf("catalog_list").length).toBe(3));
     await waitFor(() => expect(btn("从 Codex 卸载")).toBeEnabled());
     await userEvent.click(btn("从 Codex 卸载"));
+    await acceptConfirm("卸载技能", "卸载");
     expect(await within(screen.getByTestId("catalog-bug-hunt")).findByRole("alert")).toHaveTextContent("不能卸载");
   });
 
@@ -468,18 +481,34 @@ describe("技能与模板 tab", () => {
   });
 
   test("内置已修改的模板可恢复内置；切到别的模板可设为本机器人使用", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     setHandlers(handlers({ reset_template: undefined }));
     const editor = await openTab();
     await waitFor(() => expect(editor).toHaveValue("模板 bug-hunt {{GROUP_NAME}}"));
     await userEvent.click(screen.getByRole("button", { name: "恢复内置" }));
-    expect(callsOf("reset_template")).toEqual([{ name: "bug-hunt" }]);
+    expect(callsOf("reset_template")).toEqual([]);
+    await acceptConfirm("恢复内置模板", "恢复");
+    await waitFor(() => expect(callsOf("reset_template")).toEqual([{ name: "bug-hunt" }]));
 
     await userEvent.click(screen.getByRole("radio", { name: "需求答疑" }));
     await waitFor(() => expect(editor).toHaveValue("模板 qa {{GROUP_NAME}}"));
     expect(screen.queryByRole("button", { name: "恢复内置" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "用于本机器人" }));
     expect(callsOf("save_bot")[0]).toMatchObject({ bot: { template: "qa" } });
+  });
+
+  test("模板有未保存修改时切换先弹确认：取消留在原模板，确认放弃后切过去", async () => {
+    setHandlers(handlers());
+    const editor = await openTab();
+    await waitFor(() => expect(editor).toHaveValue("模板 bug-hunt {{GROUP_NAME}}"));
+    await userEvent.type(editor, " 追加");
+    await userEvent.click(screen.getByRole("radio", { name: "需求答疑" }));
+    const dlg = await screen.findByRole("dialog", { name: "放弃修改" });
+    await userEvent.click(within(dlg).getByRole("button", { name: "取消" }));
+    expect(editor).toHaveValue("模板 bug-hunt {{GROUP_NAME}} 追加");
+
+    await userEvent.click(screen.getByRole("radio", { name: "需求答疑" }));
+    await acceptConfirm("放弃修改", "放弃修改");
+    await waitFor(() => expect(editor).toHaveValue("模板 qa {{GROUP_NAME}}"));
   });
 });
 
@@ -661,7 +690,7 @@ describe("项目页：飞书项目工单 / 飞书任务 / 记录规则", () => {
       lark_tasklists: [{ guid: "tl1", name: "调研" }],
       lark_users: [],
     });
-    render(<ProjectsPage />);
+    render(<ProjectsPage />, { wrapper: ConfirmProvider });
     const card = await screen.findByTestId("project-demo");
     await userEvent.click(within(card).getByRole("button", { name: "编辑 demo" }));
     const f = screen.getByTestId("project-form-demo");
@@ -736,7 +765,7 @@ describe("项目页：飞书项目工单 / 飞书任务 / 记录规则", () => {
       meegle_status: { installed: true, logged_in: false, host: null, user: null, error: "还没有登录飞书项目 CLI" },
       env_fix: undefined,
     });
-    render(<ProjectsPage />);
+    render(<ProjectsPage />, { wrapper: ConfirmProvider });
     const card = await screen.findByTestId("project-demo");
     await userEvent.click(within(card).getByRole("button", { name: "编辑 demo" }));
     const f = screen.getByTestId("project-form-demo");

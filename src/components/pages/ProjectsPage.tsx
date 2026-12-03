@@ -17,7 +17,7 @@ import {
 } from "../../api";
 import { DEFAULT_TOKEN_ENV, PLATFORM_LABEL, defaultRecord, issueTarget, parseRepo, platformOf } from "../../issueRepo";
 import { PageHead, useToast } from "../common";
-import { ChipMultiSelect, EmptyState, Modal, ToggleChip, Truncate, type ChipOption } from "../ui";
+import { ChipMultiSelect, EmptyState, Modal, ToggleChip, Truncate, useConfirm, type ChipOption } from "../ui";
 import { accessSummary } from "./DataSourcesPage";
 import { MeegleFields, SubCard } from "./MeegleFields";
 import { TaskFields } from "./TaskFields";
@@ -336,6 +336,7 @@ const hashGoDataSources = () => {
 
 export default function ProjectsPage({ onGoDataSources = hashGoDataSources }: { onGoDataSources?: () => void }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [view, setView] = useState<ProjectsView>({ projects: {}, dbs: {}, default_projects: [] });
   const [editing, setEditing] = useState<string | null | undefined>(undefined); // undefined 不编辑；null 新建
   const [error, setError] = useState<string | null>(null);
@@ -368,6 +369,10 @@ export default function ProjectsPage({ onGoDataSources = hashGoDataSources }: { 
   const toggleDefault = (n: string) => {
     const on = view.default_projects.includes(n);
     void run(() => setDefaultProjects(on ? view.default_projects.filter((x) => x !== n) : [...view.default_projects, n]), on ? `已取消默认项目 ${n}` : `已设为默认项目 ${n}`);
+  };
+  const remove = async (n: string) => {
+    const ok = await confirm({ title: "删除项目", message: `确定删除项目「${n}」吗？引用它的群需要另选项目。`, confirmText: "删除", danger: true });
+    if (ok) await run(() => removeProject(n), `已删除项目 ${n}`);
   };
 
   return (
@@ -455,7 +460,7 @@ export default function ProjectsPage({ onGoDataSources = hashGoDataSources }: { 
                   type="button"
                   className="btn btn-ghost btn-sm tr"
                   aria-label={`删除 ${n}`}
-                  onClick={() => window.confirm(`确定删除项目「${n}」吗？引用它的群需要另选项目。`) && void run(() => removeProject(n), `已删除项目 ${n}`)}
+                  onClick={() => void remove(n)}
                 >
                   <Trash2 />
                 </button>

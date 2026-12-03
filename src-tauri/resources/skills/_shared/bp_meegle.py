@@ -58,6 +58,16 @@ def _parse(out):
         return None
 
 
+def _error_line(text):
+    """CLI 失败时的输出压成一行：能解析出 JSON 报错就只留原因和 logid，免得多行 JSON 被 `tail` 之类截掉原因。"""
+    d = _parse(text)
+    e = (d or {}).get("error") if isinstance(d, dict) else None
+    if isinstance(e, dict) and (e.get("message") or e.get("code")):
+        logid = ((d.get("meta") or {}).get("logid")) or ""
+        return f"{e.get('message') or e.get('code')}" + (f"（logid {logid}）" if logid else "")
+    return " ".join(text.split())[:300]
+
+
 def _looks_unauthed(text):
     t = text.lower()
     return any(k in t for k in ("not logged", "unauthenticated", "auth login", "token expired"))
@@ -75,7 +85,7 @@ def run_cli(args):
     out = (p.stdout or b"").decode("utf-8", "replace")
     err = (p.stderr or b"").decode("utf-8", "replace")
     if p.returncode != 0:
-        msg = (err.strip() or out.strip())[:300]
+        msg = _error_line(err.strip() or out.strip())
         if _looks_unauthed(msg):
             raise MeegleError("飞书项目 CLI 未登录或登录已过期：请在客户端「环境检测」里点「去登录」", EXIT_NO_AUTH)
         raise MeegleError(f"飞书项目 CLI 执行失败：{msg or f'退出码 {p.returncode}'}", EXIT_API)
@@ -242,7 +252,7 @@ def resolve_related_fields(client, cfg, given, notes):
             hit = max(cands, key=_version_key)
             why = "没有给值" if raw is None else f"填的「{raw}」在飞书项目里没有"
             notes.append(f"「{name}」{why}，先填了最新的 {hit['name']}，请人工核对")
-        values[key] = json.dumps([hit["id"]]) if _is_multi_related(f.get("field_type")) else hit["id"]
+        values[key] = _related_value([hit["id"]], f.get("field_type"))
     return values
 
 
@@ -250,8 +260,13 @@ def _is_multi_related(ty):
     return "multi" in (ty or "").lower()
 
 
+def _related_value(ids, ty):
+    """关联工作项字段的值：接口要求 field_value 一律是字符串——单选传 id 字符串，多选传 id 数组的 JSON 字符串。"""
+    return json.dumps([str(i) for i in ids]) if _is_multi_related(ty) else str(ids[0])
+
+
 def _fixed_value(f):
-    """固定值字段：关联工作项（界面里选了某个版本）存的是工作项 id 字符串，建单要数字（多选为数字列表的 JSON）。"""
+    """固定值字段：关联工作项（界面里选了某个版本）统一整理成 `_related_value` 的格式。"""
     v = f["value"]
     if not is_related(f.get("field_type")):
         return v
@@ -260,7 +275,7 @@ def _fixed_value(f):
         ids = [int(x) for x in ids]
     except (ValueError, TypeError):
         return v
-    return json.dumps(ids) if _is_multi_related(f.get("field_type")) else ids[0]
+    return _related_value(ids, f.get("field_type"))
 
 
 def resolve_ai_fields(cfg, given):

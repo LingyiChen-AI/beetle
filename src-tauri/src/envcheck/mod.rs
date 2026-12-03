@@ -38,7 +38,8 @@ pub const ITEM_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 某一项实际允许的时长：agy 要先读版本、再用 `agy models` 联网判断登录（各自最多 `ITEM_TIMEOUT`），给 3 倍。
 pub fn item_timeout(id: &str, base: Duration) -> Duration {
-    if id == "agy" { base * 3 } else { base }
+    // agy 要联网列模型；meegle 登录令牌快过期时 `auth status` 会先联网刷新令牌，都可能超过 10 秒
+    if id == "agy" || id == "meegle_login" { base * 3 } else { base }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -172,7 +173,9 @@ impl Probe for SystemProbe {
 
     fn run(&self, program: &Path, args: &[&str]) -> Result<(i32, String), String> {
         use std::process::{Command, Stdio};
-        let mut cmd = Command::new(program);
+        // meegle 和项目页 / 建单用同一种调用方式（不经 .cmd 外壳），否则登录检查会卡到超时
+        let is_meegle = program.file_stem().is_some_and(|n| n.eq_ignore_ascii_case("meegle"));
+        let mut cmd = if is_meegle { crate::meegle::command_for(program)? } else { Command::new(program) };
         cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         locate::quiet_env(&mut cmd, program);
         // agy 只认代理环境变量（不读系统代理），`agy models` 要联网：和机器人运行时用同一个代理
@@ -182,7 +185,7 @@ impl Probe for SystemProbe {
             cmd.env("HTTPS_PROXY", &px).env("HTTP_PROXY", &px).env("NO_PROXY", "localhost,127.0.0.1,::1");
         }
         let child = proc::spawn_hidden(&mut cmd).map_err(|e| format!("无法运行 {}：{e}", program.display()))?;
-        let out = proc::wait_output_timeout(child, ITEM_TIMEOUT)?;
+        let out = proc::wait_output_timeout(child, if is_meegle { ITEM_TIMEOUT * 3 } else { ITEM_TIMEOUT })?;
         Ok((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned()))
     }
 

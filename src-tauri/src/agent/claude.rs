@@ -18,6 +18,9 @@ use std::path::Path;
 
 pub struct Claude;
 
+/// Claude Code 关闭全部后台任务的环境变量（本机 2.1.x 已确认支持）。
+pub const DISABLE_BACKGROUND_ENV: &str = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
+
 impl AgentEngine for Claude {
     fn engine(&self) -> Engine {
         Engine::Claude
@@ -43,11 +46,15 @@ impl AgentEngine for Claude {
             args.push("--resume".into());
             args.push(id.clone());
         }
+        let mut env = common_env(req);
+        // 关掉后台任务（后台子代理、后台命令）：`-p` 模式下主流程不等后台任务就结束，
+        // 会把「子任务还在跑」这种中间话当最终回复发进群，后台任务也随进程退出被中止
+        env.push((DISABLE_BACKGROUND_ENV.into(), "1".into()));
         LaunchSpec {
             program: program.to_path_buf(),
             args,
             cwd: req.workspace.clone(),
-            env: common_env(req),
+            env,
             stdin: req.prompt.clone(),
             last_message_file: None,
         }
@@ -233,6 +240,7 @@ mod tests {
         assert_eq!(spec.cwd, PathBuf::from("C:/ws/bot/g"));
         assert_eq!(spec.stdin, "查一下");
         assert_eq!(spec.last_message_file, None);
+        assert!(spec.env.contains(&(DISABLE_BACKGROUND_ENV.to_string(), "1".to_string())), "不许后台任务");
         assert_eq!(spec.program, PathBuf::from("claude"));
 
         let with_dirs = AgentRequest { model: None, extra_writable_dirs: vec![PathBuf::from("C:/x")], ..req(None) };

@@ -602,11 +602,13 @@ async fn cancel_running_run_replies_cancelled() {
 
 #[tokio::test]
 async fn cancel_queued_run_replies_cancelled_without_running() {
-    let cfg = cfg_with(vec![bot("b1", vec![group("oc_g1", Trigger::All)])]);
+    let mut b = bot("b1", vec![group("oc_g1", Trigger::All)]);
+    b.concurrency = 1;
+    let cfg = cfg_with(vec![b]);
     let h = harness_with(cfg, |dir| Some(fake_agent::make(dir, Mode::Sleep)), FakeLark::default());
     let t = start_connected(&h, "b1").await;
     t.msg(msg("om_1", "oc_g1", "ou_user"));
-    t.msg(msg("om_2", "oc_g1", "ou_user")); // 同群串行，排在后面
+    t.msg(msg("om_2", "oc_g1", "ou_user")); // 同时运行数为 1，排在后面
     until("第二条在排队", || h.run_for("om_2").is_some_and(|r| r.status == RunStatus::Queued)).await;
     until("第一条在运行", || h.run_for("om_1").is_some_and(|r| r.status == RunStatus::Running)).await;
     until("排队中就已加处理中表情", || t.log().contains(&"reaction+ om_2".to_string())).await;
@@ -655,6 +657,25 @@ async fn auto_onboard_registers_group_then_runs() {
     assert_eq!(h.lark.docs.lock().unwrap().len(), 1);
     assert_eq!(config::load().unwrap().bots[0].groups.len(), 1);
     assert_eq!(h.run_for("om_2").unwrap().group_name, "新接入群");
+}
+
+#[tokio::test]
+async fn pr_link_bot_owner_mention_onboards_and_replies_hint() {
+    // 只认 PR 链接的审查机器人：主人在新群里只 @ 不带链接，也要接入（和 @ 触发的机器人一致），接入后只回用法、不拉起 Agent
+    let mut b = bot("b1", vec![]);
+    b.auto_onboard = true;
+    b.trigger_mode = crate::store::config::TriggerMode::PrLink;
+    let h = harness(vec![b]);
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_a1b2c3d4e5f6a7b8", "ou_owner"));
+    until("接入后回复", || !t.replies_to("om_1").is_empty()).await;
+    assert_eq!(t.replies_to("om_1"), vec![format!("{}{}", copy::ONBOARDED, copy::PR_LINK_HINT)]);
+    assert_eq!(config::load().unwrap().bots[0].groups.len(), 1, "群已登记");
+    until("记录为已回复", || h.run_for("om_1").is_some_and(|r| r.status == RunStatus::Replied)).await;
+    // 再 @ 一次：已登记，只回用法提示
+    t.msg(msg("om_2", "oc_a1b2c3d4e5f6a7b8", "ou_owner"));
+    until("第二次回复", || !t.replies_to("om_2").is_empty()).await;
+    assert_eq!(t.replies_to("om_2"), vec![copy::PR_LINK_HINT.to_string()]);
 }
 
 #[tokio::test]
@@ -1048,9 +1069,9 @@ async fn review_comment_failure_still_replies_card() {
     assert!(r.error.as_deref().unwrap_or_default().contains("PR 评论未同步"), "{:?}", r.error);
 }
 
-/// 最终回复不是约定的 JSON：退回发纯文本（打码后的原文），运行记录里注明。
+/// 审 PR 的最终回复不是约定的 JSON（比如只说了「子审查还在跑」）：不把原文发进群，回「审查没有完成」并记失败。
 #[tokio::test]
-async fn review_output_not_json_falls_back_to_text() {
+async fn review_output_not_json_replies_failed_not_raw_text() {
     let h = harness_with(
         cfg_with(vec![review_bot("b1")]),
         |dir| Some(fake_agent::make(dir, Mode::Replay { fixture: &fixture_path("claude-ok.jsonl"), code: 0 })),
@@ -1058,14 +1079,42 @@ async fn review_output_not_json_falls_back_to_text() {
     );
     let t = start_connected(&h, "b1").await;
     t.msg(pr_message("om_1", REVIEW_PR));
-    until("回复纯文本", || !t.replies_to("om_1").is_empty()).await;
-    assert_eq!(t.replies_to("om_1"), vec!["OK"]);
+    until("回复审查未完成", || !t.replies_to("om_1").is_empty()).await;
+    assert_eq!(t.replies_to("om_1"), vec![copy::REVIEW_FAILED.to_string()], "中间状态的原文不能发进群");
     assert!(t.cards.lock().unwrap().is_empty());
     assert!(h.comments.lock().unwrap().is_empty(), "解析不了的结果不评论到 PR");
-    until("记录结束", || h.run_for("om_1").is_some_and(|r| r.finished_at.is_some() && r.reply_message_id.is_some())).await;
-    let r = h.run_for("om_1").unwrap();
-    assert_eq!(r.status, RunStatus::Replied);
-    assert!(r.error.as_deref().unwrap_or_default().contains("不是约定的 JSON"), "{:?}", r.error);
+    // 原运行 + 续会话修复 REVIEW_REPAIR_ATTEMPTS 次都没给出 JSON，才回「审查没有完成」
+    let runs_of = || h.store.list_runs(None, 100).unwrap().into_iter().filter(|r| r.trigger_message_id == "om_1").collect::<Vec<_>>();
+    assert_eq!(runs_of().len(), 1 + REVIEW_REPAIR_ATTEMPTS as usize);
+    until("记录结束", || runs_of().iter().any(|r| r.finished_at.is_some() && r.reply_message_id.is_some())).await;
+    let r = runs_of().into_iter().find(|r| r.reply_message_id.is_some()).unwrap();
+    assert_eq!(r.status, RunStatus::Failed);
+    assert!(r.error.as_deref().unwrap_or_default().contains("没有给出约定格式的审查结果"), "{:?}", r.error);
+    assert_eq!(r.final_reply.as_deref(), Some("OK"), "原文留在运行记录里方便排查");
+}
+
+/// 第一次只给了中间话（不是审查结果 JSON）：续同一个会话让模型修复，修好后照常发卡片。
+#[tokio::test]
+async fn review_output_not_json_is_repaired_by_resuming_session() {
+    let h = harness_with(
+        cfg_with(vec![review_bot("b1")]),
+        |dir| {
+            Some(fake_agent::make(
+                dir,
+                Mode::ReplayUnlessResume { first: &fixture_path("claude-ok.jsonl"), resumed: &fixture_path("claude-review.jsonl") },
+            ))
+        },
+        FakeLark::default(),
+    );
+    let t = start_connected(&h, "b1").await;
+    t.msg(pr_message("om_1", REVIEW_PR));
+    until("修复后发出审查卡片", || !t.cards.lock().unwrap().is_empty()).await;
+    assert!(t.replies_to("om_1").is_empty(), "中间话没有发进群");
+    let args = std::fs::read_to_string(fake_agent::args_file(h.dir.path())).unwrap();
+    assert!(args.contains("--resume"), "修复是续原会话：{args}");
+    let runs_of = || h.store.list_runs(None, 100).unwrap().into_iter().filter(|r| r.trigger_message_id == "om_1").collect::<Vec<_>>();
+    until("原运行记为已回复", || runs_of().iter().any(|r| r.status == RunStatus::Replied && r.reply_message_id.is_some())).await;
+    assert_eq!(runs_of().len(), 2, "修复那次单独一条运行记录，方便在运行日志里看到");
 }
 
 /// 卡片发不出去：改发同内容的纯文本，运行记录注明。

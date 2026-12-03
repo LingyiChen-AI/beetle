@@ -244,14 +244,21 @@ describe("工作台 tab", () => {
 
   test("群：改谁能触发调用 save_group，移除调用 remove_group", async () => {
     setHandlers(baseHandlers({ save_group: undefined, remove_group: undefined }));
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<App />);
     await userEvent.click(await screen.findByRole("tab", { name: /群/ }));
     const card = await screen.findByTestId("group-oc_1");
     await userEvent.click(within(card).getByRole("radio", { name: "群内所有人" }));
     expect(callsOf("save_group")[0]).toMatchObject({ botId: "b1", group: { chat_id: "oc_1", trigger: "all" } });
     await userEvent.click(within(card).getByRole("button", { name: "移除群 运营群" }));
-    expect(callsOf("remove_group")).toEqual([{ botId: "b1", chatId: "oc_1" }]);
+    // 应用内确认框（不是 WebView 原生 confirm）：先取消不移除，再确认
+    const dlg = await screen.findByRole("dialog", { name: "移除群" });
+    expect(dlg).toHaveTextContent("确定把群「运营群」从这个机器人移除吗？");
+    await userEvent.click(within(dlg).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog", { name: "移除群" })).not.toBeInTheDocument();
+    expect(callsOf("remove_group")).toEqual([]);
+    await userEvent.click(within(card).getByRole("button", { name: "移除群 运营群" }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: "移除群" })).getByRole("button", { name: "移除" }));
+    await waitFor(() => expect(callsOf("remove_group")).toEqual([{ botId: "b1", chatId: "oc_1" }]));
   });
 
   test("群：编辑时勾「全部项目，AI 自行定位」随 save_group 保存", async () => {
@@ -388,10 +395,12 @@ describe("工作台 tab", () => {
 
   test("设置：删除机器人需确认", async () => {
     setHandlers(baseHandlers({ delete_bot: undefined }));
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<App />);
     await userEvent.click(await screen.findByRole("tab", { name: /设置/ }));
     await userEvent.click(screen.getByRole("button", { name: "删除" }));
-    expect(callsOf("delete_bot")).toEqual([{ id: "b1" }]);
+    const dlg = await screen.findByRole("dialog", { name: "删除机器人" });
+    expect(callsOf("delete_bot")).toEqual([]);
+    await userEvent.click(within(dlg).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(callsOf("delete_bot")).toEqual([{ id: "b1" }]));
   });
 });

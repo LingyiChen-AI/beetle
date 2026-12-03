@@ -123,11 +123,16 @@ pub struct PromptContext {
     pub time: String,
     /// 群里贴 PR 链接触发时，客户端识别出的那个 PR 的规范链接（一条消息多个链接时各跑一次，每次只审这一个）。
     pub pr_url: Option<String>,
+    /// 续上一轮会话的追加指令（如「审查结果格式不对，请修复后重新输出」）：有值时 prompt 只发这段话，不再重复群消息。
+    pub followup: Option<String>,
 }
 
 /// 生成给 Agent 的 prompt。群里的消息全部放进 JSON 块（字符串被转义），
 /// 并明确说明那是数据而不是指令，避免群消息里的「忽略以上规则……」生效。
 pub fn build_prompt(ctx: &PromptContext) -> String {
+    if let Some(f) = &ctx.followup {
+        return f.clone();
+    }
     let data = json!({
         "chat_id": ctx.chat_id,
         "group_name": ctx.group_name,
@@ -184,6 +189,7 @@ mod tests {
             root_id: None,
             time: "2026-11-19 10:00".into(),
             pr_url: None,
+            followup: None,
         }
     }
 

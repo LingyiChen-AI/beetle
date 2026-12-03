@@ -1,8 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, test, vi } from "vitest";
-import { Checkbox, ChipMultiSelect, Modal, NumberInput, Segmented, Select, ToggleChip } from "./index";
+import { Checkbox, ChipMultiSelect, ConfirmProvider, Modal, NumberInput, Segmented, Select, ToggleChip, useConfirm, type ConfirmOptions } from "./index";
 
 const OPTS = [
   { value: "mysql", label: "mysql", description: "MySQL 只读查询" },
@@ -198,6 +198,96 @@ describe("Modal", () => {
     await userEvent.tab();
     // 回到弹窗里的第一个可聚焦元素（标题栏的关闭按钮），不会跑到外部按钮
     expect(screen.getByRole("button", { name: "关闭" })).toHaveFocus();
+  });
+});
+
+describe("useConfirm 确认框", () => {
+  /** 点「删除」弹确认框，把结果记到 results 里。 */
+  function Harness({ results, options }: { results: boolean[]; options?: Partial<ConfirmOptions> }) {
+    const confirm = useConfirm();
+    return (
+      <button
+        type="button"
+        onClick={async () => {
+          results.push(await confirm({ title: "删除项目", message: "确定删除项目「demo」吗？", confirmText: "删除", danger: true, ...options }));
+        }}
+      >
+        打开
+      </button>
+    );
+  }
+  const setup = (options?: Partial<ConfirmOptions>) => {
+    const results: boolean[] = [];
+    render(
+      <ConfirmProvider>
+        <Harness results={results} options={options} />
+      </ConfirmProvider>,
+    );
+    return results;
+  };
+
+  test("确认返回 true：有 dialog 角色、标题和正文可读，确认按钮自动聚焦、危险样式", async () => {
+    const results = setup();
+    await userEvent.click(screen.getByRole("button", { name: "打开" }));
+    const dlg = screen.getByRole("dialog", { name: "删除项目" });
+    expect(dlg).toHaveAttribute("aria-modal", "true");
+    expect(dlg).toHaveAccessibleDescription("确定删除项目「demo」吗？");
+    const ok = within(dlg).getByRole("button", { name: "删除" });
+    expect(ok).toHaveFocus();
+    expect(ok).toHaveClass("btn-danger");
+    await userEvent.click(ok);
+    await waitFor(() => expect(results).toEqual([true]));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // 关闭后焦点还给打开前的按钮
+    expect(screen.getByRole("button", { name: "打开" })).toHaveFocus();
+  });
+
+  test("回车确认（确认按钮已聚焦）", async () => {
+    const results = setup();
+    await userEvent.click(screen.getByRole("button", { name: "打开" }));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(results).toEqual([true]));
+  });
+
+  test("取消按钮、Esc、点遮罩都返回 false", async () => {
+    const results = setup();
+    await userEvent.click(screen.getByRole("button", { name: "打开" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(results).toEqual([false]));
+
+    await userEvent.click(screen.getByRole("button", { name: "打开" }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(results).toEqual([false, false]));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "打开" }));
+    const overlay = screen.getByRole("dialog").parentElement as HTMLElement;
+    await userEvent.click(overlay);
+    await waitFor(() => expect(results).toEqual([false, false, false]));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  test("非危险操作用主按钮样式，默认标题「确认」、按钮「确定 / 取消」", async () => {
+    const results = setup({ title: undefined, confirmText: undefined, danger: false });
+    await userEvent.click(screen.getByRole("button", { name: "打开" }));
+    const dlg = screen.getByRole("dialog", { name: "确认" });
+    expect(within(dlg).getByRole("button", { name: "确定" })).toHaveClass("btn-pri");
+    expect(within(dlg).getByRole("button", { name: "取消" })).toBeInTheDocument();
+    await userEvent.click(within(dlg).getByRole("button", { name: "确定" }));
+    await waitFor(() => expect(results).toEqual([true]));
+  });
+
+  test("没有 ConfirmProvider 时调用会 reject，不会回退到原生 confirm", async () => {
+    const native = vi.spyOn(window, "confirm");
+    let fn: ((o: ConfirmOptions) => Promise<boolean>) | null = null;
+    function Grab() {
+      fn = useConfirm();
+      return null;
+    }
+    render(<Grab />);
+    await expect(fn!({ message: "x" })).rejects.toThrow("ConfirmProvider");
+    expect(native).not.toHaveBeenCalled();
+    native.mockRestore();
   });
 });
 
