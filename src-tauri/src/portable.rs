@@ -36,6 +36,9 @@ pub struct ExportFile {
     pub skills: BTreeMap<String, Value>,
     #[serde(default)]
     pub bots: Vec<ExportBot>,
+    /// 自建模板的中文名称和用途说明（旧版导出文件没有）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub template_meta: BTreeMap<String, crate::template_admin::TemplateMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -125,6 +128,7 @@ pub fn build_export(cfg: &AppConfig, user_templates: BTreeMap<String, String>) -
             .collect(),
         dbs: cfg.dbs.clone(),
         templates: user_templates,
+        template_meta: BTreeMap::new(),
         skills: cfg.skill_settings.iter().map(|(k, v)| (k.clone(), strip_secrets(v))).collect(),
         bots: cfg
             .bots
@@ -142,7 +146,8 @@ pub fn build_export(cfg: &AppConfig, user_templates: BTreeMap<String, String>) -
 
 pub fn export_config_impl(path: &Path) -> Result<(), String> {
     let cfg = config::load()?;
-    let file = build_export(&cfg, read_user_templates()?);
+    let mut file = build_export(&cfg, read_user_templates()?);
+    file.template_meta = crate::template_admin::read_meta().into_iter().filter(|(k, _)| file.templates.contains_key(k)).collect();
     let text = serde_json::to_string_pretty(&file).map_err(|e| format!("序列化导出文件失败：{e}"))?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
@@ -197,9 +202,11 @@ pub fn apply_import_impl(path: &Path, select: &ImportSelect) -> Result<(), Strin
         }
         Ok(())
     })?;
-    for (name, content) in tpls {
+    for (name, content) in &tpls {
         crate::commands_ext::save_template_impl(name, content)?;
     }
+    let metas: Vec<_> = tpls.iter().filter_map(|(name, _)| f.template_meta.get(*name).map(|m| ((*name).clone(), m.clone()))).collect();
+    crate::template_admin::merge_meta(metas)?;
     Ok(())
 }
 
@@ -252,6 +259,7 @@ mod tests {
         seed();
         std::fs::create_dir_all(templates::user_dir()).unwrap();
         std::fs::write(templates::user_dir().join("mine.md"), "我的 {{GROUP_NAME}}").unwrap();
+        std::fs::write(templates::user_dir().join("_meta.json"), r#"{"mine":{"title":"我的助手"},"gone":{"title":"已删"}}"#).unwrap();
         let out = home.path().join("export.json");
         export_config_impl(&out).unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
@@ -262,6 +270,8 @@ mod tests {
         assert_eq!(v["version"], 1);
         assert_eq!(v["projects"]["demo"]["repo"], "git@x:a/b.git");
         assert_eq!(v["templates"]["mine"], "我的 {{GROUP_NAME}}");
+        assert_eq!(v["template_meta"]["mine"]["title"], "我的助手");
+        assert!(v["template_meta"].get("gone").is_none(), "只带导出的模板的名称");
         assert_eq!(v["skills"]["demo-skill"]["status"], "verified");
         assert_eq!(v["skills"]["demo-skill"]["nested"]["ok"], 1);
         assert!(!lower.contains("password"), "导出不带数据源密码");
@@ -325,6 +335,10 @@ mod tests {
             templates: BTreeMap::from([("t1".to_string(), "模板 {{CHAT_ID}}".to_string())]),
             skills: BTreeMap::from([("demo-skill".to_string(), serde_json::json!({"status": "verified", "token": "no"}))]),
             bots: vec![],
+            template_meta: BTreeMap::from([(
+                "t1".to_string(),
+                crate::template_admin::TemplateMeta { title: "业务助手".into(), description: "说明".into() },
+            )]),
         };
         std::fs::write(&file, serde_json::to_string(&payload).unwrap()).unwrap();
         config::update(|c| {
@@ -342,6 +356,7 @@ mod tests {
         assert_eq!(cfg.skill_settings["demo-skill"], serde_json::json!({"status": "verified"}));
         assert_eq!(cfg.proxy.as_deref(), Some("http://p"));
         assert_eq!(templates::load("t1").unwrap(), "模板 {{CHAT_ID}}");
+        assert_eq!(crate::template_admin::read_meta()["t1"].title, "业务助手", "模板名称跟着导入");
     }
 
     /// 旧版导出文件的库 `{kind, database}`：导入后是「用 sql-window 技能查」。
@@ -369,6 +384,7 @@ mod tests {
             templates: BTreeMap::from([("bad".to_string(), "{{UNKNOWN}}".to_string())]),
             skills: BTreeMap::new(),
             bots: vec![],
+            template_meta: BTreeMap::new(),
         };
         std::fs::write(&file, serde_json::to_string(&payload).unwrap()).unwrap();
         let sel = ImportSelect { projects: vec!["p".into()], templates: vec!["bad".into()], ..Default::default() };

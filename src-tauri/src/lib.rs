@@ -24,6 +24,7 @@ pub mod runner;
 pub mod skills;
 pub mod store;
 pub mod supervisor;
+pub mod template_admin;
 pub mod templates;
 pub mod tray;
 pub mod workspace;
@@ -121,6 +122,10 @@ pub fn run() {
             commands_ext::list_templates,
             commands_ext::get_template,
             commands_ext::save_template,
+            template_admin::create_template,
+            template_admin::update_template_meta,
+            template_admin::delete_template,
+            template_admin::draft_template,
             commands_ext::reset_template,
             commands_ext::get_raw_log,
             commands_ext::get_appearance,

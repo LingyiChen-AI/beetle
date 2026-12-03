@@ -1,13 +1,14 @@
-// 56px 图标栏：机器人 / 统计 / 项目 / 数据源 / 技能中心 / 环境检查（异常时红色角标）/ 设置。
-import { BarChart3, Bot, Database, FolderGit2, Puzzle, Settings, Stethoscope, type LucideIcon } from "lucide-react";
+// 56px 图标栏：机器人 / 统计 / 项目 / 数据源 / 流程模板 / 技能中心 / 环境检查（异常时红色角标）/ 设置。
+import { BarChart3, Bot, Database, FolderGit2, LayoutTemplate, Puzzle, Settings, Stethoscope, type LucideIcon } from "lucide-react";
 
-export type Page = "bots" | "stats" | "projects" | "datasources" | "skills" | "env" | "settings";
+export type Page = "bots" | "stats" | "projects" | "datasources" | "templates" | "skills" | "env" | "settings";
 
 const ITEMS: { id: Page; label: string; Icon: LucideIcon }[] = [
   { id: "bots", label: "机器人", Icon: Bot },
   { id: "stats", label: "统计", Icon: BarChart3 },
   { id: "projects", label: "项目", Icon: FolderGit2 },
   { id: "datasources", label: "数据源", Icon: Database },
+  { id: "templates", label: "流程模板", Icon: LayoutTemplate },
   { id: "skills", label: "技能中心", Icon: Puzzle },
   { id: "env", label: "环境检查", Icon: Stethoscope },
   { id: "settings", label: "设置", Icon: Settings },

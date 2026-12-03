@@ -37,9 +37,13 @@ fn list_templates_shows_builtins_then_custom_and_modified_flag() {
     save_template_impl("my-tpl", "自定义 {{CHAT_ID}}").unwrap();
     let list = list_templates_impl().unwrap();
     let find = |n: &str| list.iter().find(|t| t.name == n).unwrap().clone();
-    assert_eq!(find("bug-hunt"), TemplateInfo { name: "bug-hunt".into(), builtin: true, modified: true });
-    assert_eq!(find("qa").modified, false);
-    assert_eq!(find("my-tpl"), TemplateInfo { name: "my-tpl".into(), builtin: false, modified: true });
+    let b = find("bug-hunt");
+    assert!(b.builtin && b.modified);
+    assert_eq!(b.title, "查 bug");
+    assert!(!find("qa").modified);
+    let m = find("my-tpl");
+    assert!(!m.builtin && m.modified);
+    assert_eq!(m.title, "my-tpl", "没登记名称时显示模板键");
 }
 
 #[test]

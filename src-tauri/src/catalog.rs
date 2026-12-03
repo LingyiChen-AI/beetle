@@ -3,7 +3,8 @@
 //! 技能随客户端打包在 `resources/catalog/<name>/`，每个技能有 `catalog.json`（名称、显示名、说明、版本、依赖、配置类型）、
 //! Claude / Codex 通用的 `SKILL.md` 以及脚本。以 `_` / `.` 开头的目录不是技能。以后加技能只需往 catalog 里加目录。
 //!
-//! 安装：复制到 `~/.claude/skills/<name>` 或 `$CODEX_HOME/skills/<name>`（默认 `~/.codex/skills/<name>`），
+//! 安装：复制到 `~/.claude/skills/<name>`、`$CODEX_HOME/skills/<name>`（默认 `~/.codex/skills/<name>`）
+//! 或 Antigravity 的全局技能目录 `~/.gemini/config/skills/<name>`，
 //! 渲染 SKILL.md 里的 `{{SKILL_DIR}}` `{{PYTHON}}` `{{NODE}}`，`config == "beetle"` 的技能再写一份
 //! `beetle.runtime.json`（来自客户端配置），最后写标记文件 `.beetle-installed.json`。
 //! 只覆盖 / 删除带这个标记的目录，用户自己放的同名技能一律不动。
@@ -77,16 +78,20 @@ pub struct Manifest {
 pub enum Target {
     Claude,
     Codex,
+    /// Antigravity（agy / Antigravity IDE）：全局技能在 `~/.gemini/config/skills/<name>/SKILL.md`
+    /// （见 agy 自带的 agy-customizations 技能「Global Configuration: ~/.gemini/config/」，2026-12-03 本机核实）。
+    Agy,
 }
 
 impl Target {
-    pub const ALL: [Target; 2] = [Target::Claude, Target::Codex];
+    pub const ALL: [Target; 3] = [Target::Claude, Target::Codex, Target::Agy];
 
     pub fn parse(s: &str) -> Result<Target, String> {
         match s {
             "claude" => Ok(Target::Claude),
             "codex" => Ok(Target::Codex),
-            other => Err(format!("未知的安装位置：{other}（只能是 claude 或 codex）")),
+            "agy" => Ok(Target::Agy),
+            other => Err(format!("未知的安装位置：{other}（只能是 claude、codex 或 agy）")),
         }
     }
 
@@ -94,14 +99,17 @@ impl Target {
         match self {
             Target::Claude => "Claude Code",
             Target::Codex => "Codex",
+            Target::Agy => "Antigravity",
         }
     }
 
-    /// 技能根目录：Claude `~/.claude/skills`，Codex `$CODEX_HOME/skills`（默认 `~/.codex/skills`）。
+    /// 技能根目录：Claude `~/.claude/skills`，Codex `$CODEX_HOME/skills`（默认 `~/.codex/skills`），
+    /// Antigravity `~/.gemini/config/skills`。
     pub fn skills_root(self) -> PathBuf {
         match self {
             Target::Claude => user_home().join(".claude").join("skills"),
             Target::Codex => codex_home().join("skills"),
+            Target::Agy => user_home().join(".gemini").join("config").join("skills"),
         }
     }
 }
@@ -194,6 +202,7 @@ pub fn is_newer(available: &str, installed: &str) -> bool {
 pub struct PerTarget<T> {
     pub claude: T,
     pub codex: T,
+    pub agy: T,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -219,15 +228,16 @@ pub fn list() -> Vec<CatalogEntry> {
         .map(|m| {
             let claude = installed_version(&m.name, Target::Claude);
             let codex = installed_version(&m.name, Target::Codex);
+            let agy = installed_version(&m.name, Target::Agy);
             let upd = |v: &Option<String>| v.as_deref().is_some_and(|v| is_newer(&m.version, v));
-            let update_available = PerTarget { claude: upd(&claude), codex: upd(&codex) };
+            let update_available = PerTarget { claude: upd(&claude), codex: upd(&codex), agy: upd(&agy) };
             CatalogEntry {
                 name: m.name,
                 display_name: m.display_name,
                 description: m.description,
                 version: m.version,
                 requires: m.requires,
-                installed: PerTarget { claude, codex },
+                installed: PerTarget { claude, codex, agy },
                 update_available,
             }
         })
@@ -425,7 +435,7 @@ pub async fn catalog_list() -> Result<Vec<CatalogEntry>, String> {
     blocking(|| Ok(list())).await
 }
 
-/// `targets`：`"claude"` / `"codex"`。
+/// `targets`：`"claude"` / `"codex"` / `"agy"`。
 #[tauri::command]
 pub async fn catalog_install(name: String, targets: Vec<String>) -> Result<(), String> {
     blocking(move || {
@@ -509,6 +519,8 @@ mod tests {
         let base = home.path().join("data").join("user-home");
         assert_eq!(Target::Claude.skills_root(), base.join(".claude").join("skills"));
         assert_eq!(Target::Codex.skills_root(), base.join(".codex").join("skills"));
+        assert_eq!(Target::Agy.skills_root(), base.join(".gemini").join("config").join("skills"));
+        assert_eq!(Target::parse("agy"), Ok(Target::Agy));
         assert_eq!(Target::parse("claude"), Ok(Target::Claude));
         assert_eq!(Target::parse("codex"), Ok(Target::Codex));
         assert!(Target::parse("cursor").unwrap_err().contains("未知的安装位置"));
@@ -536,9 +548,9 @@ mod tests {
     }
 
     #[test]
-    fn install_to_both_targets_renders_placeholders_and_writes_runtime_and_marker() {
+    fn install_to_all_targets_renders_placeholders_and_writes_runtime_and_marker() {
         let _home = test_home();
-        install("bug-hunt", &[Target::Claude, Target::Codex], &cfg(), &interp()).unwrap();
+        install("bug-hunt", &Target::ALL, &cfg(), &interp()).unwrap();
         for t in Target::ALL {
             let dst = t.skills_root().join("bug-hunt");
             let md = read(&dst.join("SKILL.md"));
@@ -572,7 +584,8 @@ mod tests {
         let e = list().into_iter().find(|e| e.name == "bug-hunt").unwrap();
         assert_eq!(e.installed.claude, Some(e.version.clone()));
         assert_eq!(e.installed.codex, Some(e.version.clone()));
-        assert_eq!(e.update_available, PerTarget { claude: false, codex: false });
+        assert_eq!(e.installed.agy, Some(e.version.clone()));
+        assert_eq!(e.update_available, PerTarget { claude: false, codex: false, agy: false });
         // 没有留下临时目录
         let leftovers = std::fs::read_dir(Target::Claude.skills_root())
             .unwrap()
@@ -677,7 +690,7 @@ mod tests {
         std::fs::write(&marker, r#"{"version":"0.0.1","installed_at":"x","source":"beetle"}"#).unwrap();
         let e = list().into_iter().find(|e| e.name == "bug-hunt").unwrap();
         assert_eq!(e.installed.codex.as_deref(), Some("0.0.1"));
-        assert_eq!(e.update_available, PerTarget { claude: false, codex: true });
+        assert_eq!(e.update_available, PerTarget { claude: false, codex: true, agy: false });
 
         assert!(is_newer("1.0.10", "1.0.9"));
         assert!(is_newer("v2.0.0", "1.9.9"));

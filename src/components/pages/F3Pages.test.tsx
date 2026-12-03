@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import App from "../../App";
@@ -217,8 +217,8 @@ describe("技能中心", () => {
     description: "在自己的会话里查 bug",
     version: "1.0.0",
     requires: ["python", "node", "lark_cli", "git"],
-    installed: { claude: null, codex: null },
-    update_available: { claude: false, codex: false },
+    installed: { claude: null, codex: null, agy: null },
+    update_available: { claude: false, codex: false, agy: false },
     ...over,
   });
   const env = () => [
@@ -238,7 +238,7 @@ describe("技能中心", () => {
 
   test("列表渲染：显示名、版本、说明、依赖（缺的标红）、安装状态", async () => {
     setHandlers({
-      catalog_list: [entry({ installed: { claude: "0.9.0", codex: "1.0.0" }, update_available: { claude: true, codex: false } })],
+      catalog_list: [entry({ installed: { claude: "0.9.0", codex: "1.0.0", agy: null }, update_available: { claude: true, codex: false, agy: false } })],
     });
     renderPage();
     const card = await screen.findByTestId("catalog-bug-hunt");
@@ -298,7 +298,7 @@ describe("技能中心", () => {
   test("按位置卸载调用 catalog_uninstall；更新调用 catalog_install 单个位置；卸载失败就近显示", async () => {
     let failUninstall = false;
     setHandlers({
-      catalog_list: [entry({ installed: { claude: "0.9.0", codex: "1.0.0" }, update_available: { claude: true, codex: false } })],
+      catalog_list: [entry({ installed: { claude: "0.9.0", codex: "1.0.0", agy: null }, update_available: { claude: true, codex: false, agy: false } })],
       catalog_install: undefined,
       catalog_uninstall: () => (failUninstall ? Promise.reject("Codex：bug-hunt 不是本客户端安装的，不能卸载") : undefined),
     });
@@ -337,7 +337,7 @@ describe("技能中心", () => {
     "logo.png": { content: null, binary: true },
   };
   const detailHandlers = (extra: Record<string, unknown> = {}) => ({
-    catalog_list: [entry({ installed: { claude: "0.9.0", codex: null }, update_available: { claude: true, codex: false } })],
+    catalog_list: [entry({ installed: { claude: "0.9.0", codex: null, agy: null }, update_available: { claude: true, codex: false, agy: false } })],
     catalog_files: FILES,
     catalog_read_file: (a: Record<string, unknown>) => {
       const c = CONTENT[a.path as string];
@@ -430,8 +430,8 @@ describe("技能与模板 tab", () => {
     baseHandlers({
       list_skills: [skill("db-query", "查库（只读）"), skill("code-sync", "代码同步")],
       list_templates: [
-        { name: "bug-hunt", builtin: true, modified: true },
-        { name: "qa", builtin: true, modified: false },
+        { name: "bug-hunt", builtin: true, modified: true, title: "查 bug", description: "定位线上 bug", used_by: ["查 bug 机器人"] },
+        { name: "qa", builtin: true, modified: false, title: "需求答疑", description: "", used_by: [] },
       ],
       get_template: (a: Record<string, unknown>) => `模板 ${a.name} {{GROUP_NAME}}`,
       save_bot: (a: Record<string, unknown>) => a.bot,
@@ -441,7 +441,7 @@ describe("技能与模板 tab", () => {
   async function openTab() {
     render(<App />);
     await userEvent.click(await screen.findByRole("tab", { name: /技能与模板/ }));
-    return screen.findByLabelText("模板内容");
+    return screen.findByLabelText("模板预览");
   }
 
   test("勾选技能经 save_bot 保存", async () => {
@@ -467,11 +467,47 @@ describe("技能与模板 tab", () => {
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "查库（只读）" })).toBeEnabled());
   });
 
+  test("只读预览当前模板；点别的模板卡片改用它；「编辑这份模板」跳到流程模板页并选中它", async () => {
+    setHandlers(handlers());
+    const preview = await openTab();
+    await waitFor(() => expect(preview).toHaveValue("模板 bug-hunt {{GROUP_NAME}}"));
+    expect(preview).toHaveAttribute("readonly");
+    expect(screen.getByRole("radio", { name: "查 bug" })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(screen.getByRole("radio", { name: "需求答疑" }));
+    expect(callsOf("save_bot")[0]).toMatchObject({ bot: { template: "qa" } });
+
+    await userEvent.click(screen.getByRole("button", { name: "编辑这份模板" }));
+    const editor = await screen.findByLabelText("模板内容");
+    await waitFor(() => expect(editor).toHaveValue("模板 bug-hunt {{GROUP_NAME}}"));
+    expect(screen.getByRole("option", { name: /查 bug/ })).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+describe("流程模板页", () => {
+  const custom = { name: "custom-1", builtin: false, modified: true, title: "业务助手", description: "查业务数据", used_by: [] as string[] };
+  const handlers = (extra: Record<string, unknown> = {}) =>
+    baseHandlers({
+      list_templates: [
+        { name: "bug-hunt", builtin: true, modified: true, title: "查 bug", description: "定位线上 bug", used_by: ["查 bug 机器人"] },
+        { name: "qa", builtin: true, modified: false, title: "需求答疑", description: "", used_by: [] },
+        custom,
+      ],
+      get_template: (a: Record<string, unknown>) => `模板 ${a.name} {{GROUP_NAME}}`,
+      ...extra,
+    });
+
+  async function openPage() {
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "流程模板" }));
+    const editor = await screen.findByLabelText("模板内容");
+    await waitFor(() => expect(editor).toHaveValue("模板 bug-hunt {{GROUP_NAME}}"));
+    return editor as HTMLTextAreaElement;
+  }
+
   test("编辑模板并保存；保存失败的错误显示在编辑器下方", async () => {
     let fail = true;
     setHandlers(handlers({ save_template: () => (fail ? Promise.reject("模板里有未替换的变量：{{NOPE}}") : undefined) }));
-    const editor = await openTab();
-    await waitFor(() => expect(editor).toHaveValue("模板 bug-hunt {{GROUP_NAME}}"));
+    const editor = await openPage();
     await userEvent.type(editor, " 追加");
     await userEvent.click(screen.getByRole("button", { name: "保存模板" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("{{NOPE}}");
@@ -481,35 +517,144 @@ describe("技能与模板 tab", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 
-  test("内置已修改的模板可恢复内置；切到别的模板可设为本机器人使用", async () => {
+  test("点变量插入到光标处；可用变量和后端一致（没有 DBS_LIST，有 BEETLE_EXE）", async () => {
+    setHandlers(handlers());
+    const editor = await openPage();
+    expect(screen.queryByRole("button", { name: "{{DBS_LIST}}" })).not.toBeInTheDocument();
+    editor.setSelectionRange(3, 3);
+    await userEvent.click(screen.getByRole("button", { name: "{{BEETLE_EXE}}" }));
+    expect(editor).toHaveValue("模板 {{BEETLE_EXE}}bug-hunt {{GROUP_NAME}}");
+  });
+
+  test("右侧预览默认打开、随编辑更新，可以关掉，关掉后记住", async () => {
+    localStorage.removeItem("beetle.templates.preview");
+    setHandlers(handlers());
+    const editor = await openPage();
+    const region = screen.getByRole("region", { name: "预览" });
+    expect(within(region).getByText(/模板 bug-hunt/)).toBeInTheDocument();
+    await userEvent.type(editor, " 追加文字");
+    expect(within(region).getByText(/追加文字/)).toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: "预览" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(toggle);
+    expect(screen.queryByRole("region", { name: "预览" })).not.toBeInTheDocument();
+    expect(localStorage.getItem("beetle.templates.preview")).toBe("off");
+    localStorage.removeItem("beetle.templates.preview");
+  });
+
+  test("左右滚动双向联动：滚预览时源码跟着滚，反过来也一样，不会来回弹", async () => {
+    localStorage.removeItem("beetle.templates.preview");
+    setHandlers(handlers());
+    const editor = await openPage();
+    const pane = screen.getByRole("region", { name: "预览" });
+    // jsdom 没有布局，手动给出可滚动的高度：源码可滚 1000，预览可滚 500
+    const size = (el: HTMLElement, scrollHeight: number) => {
+      Object.defineProperty(el, "scrollHeight", { configurable: true, value: scrollHeight });
+      Object.defineProperty(el, "clientHeight", { configurable: true, value: 100 });
+    };
+    size(editor, 1100);
+    size(pane, 600);
+
+    pane.scrollTop = 250;
+    fireEvent.scroll(pane);
+    expect(editor.scrollTop).toBe(500);
+    // 被带着滚的源码触发的滚动事件不会反推预览
+    fireEvent.scroll(editor);
+    expect(pane.scrollTop).toBe(250);
+
+    editor.scrollTop = 1000;
+    fireEvent.scroll(editor);
+    expect(pane.scrollTop).toBe(500);
+  });
+
+  test("内置已修改的模板可恢复内置；内置模板不能删", async () => {
     setHandlers(handlers({ reset_template: undefined }));
-    const editor = await openTab();
-    await waitFor(() => expect(editor).toHaveValue("模板 bug-hunt {{GROUP_NAME}}"));
+    await openPage();
+    expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "恢复内置" }));
     expect(callsOf("reset_template")).toEqual([]);
     await acceptConfirm("恢复内置模板", "恢复");
     await waitFor(() => expect(callsOf("reset_template")).toEqual([{ name: "bug-hunt" }]));
-
-    await userEvent.click(screen.getByRole("radio", { name: "需求答疑" }));
-    await waitFor(() => expect(editor).toHaveValue("模板 qa {{GROUP_NAME}}"));
-    expect(screen.queryByRole("button", { name: "恢复内置" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "用于本机器人" }));
-    expect(callsOf("save_bot")[0]).toMatchObject({ bot: { template: "qa" } });
   });
 
   test("模板有未保存修改时切换先弹确认：取消留在原模板，确认放弃后切过去", async () => {
     setHandlers(handlers());
-    const editor = await openTab();
-    await waitFor(() => expect(editor).toHaveValue("模板 bug-hunt {{GROUP_NAME}}"));
+    const editor = await openPage();
     await userEvent.type(editor, " 追加");
-    await userEvent.click(screen.getByRole("radio", { name: "需求答疑" }));
+    await userEvent.click(screen.getByRole("option", { name: /需求答疑/ }));
     const dlg = await screen.findByRole("dialog", { name: "放弃修改" });
     await userEvent.click(within(dlg).getByRole("button", { name: "取消" }));
     expect(editor).toHaveValue("模板 bug-hunt {{GROUP_NAME}} 追加");
 
-    await userEvent.click(screen.getByRole("radio", { name: "需求答疑" }));
+    await userEvent.click(screen.getByRole("option", { name: /需求答疑/ }));
     await acceptConfirm("放弃修改", "放弃修改");
     await waitFor(() => expect(editor).toHaveValue("模板 qa {{GROUP_NAME}}"));
+  });
+
+  test("自建模板可以改名称和说明，和正文一起保存；没机器人在用时可以删除", async () => {
+    setHandlers(handlers({ update_template_meta: undefined, delete_template: undefined }));
+    await openPage();
+    await userEvent.click(screen.getByRole("option", { name: /业务助手/ }));
+    const title = await screen.findByLabelText("模板名称");
+    await userEvent.clear(title);
+    await userEvent.type(title, "福灵助手");
+    await userEvent.click(screen.getByRole("button", { name: "保存模板" }));
+    await waitFor(() => expect(callsOf("update_template_meta")).toEqual([{ name: "custom-1", title: "福灵助手", description: "查业务数据" }]));
+    expect(callsOf("save_template")).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: "删除" }));
+    await acceptConfirm("删除模板", "删除");
+    await waitFor(() => expect(callsOf("delete_template")).toEqual([{ name: "custom-1" }]));
+  });
+
+  test("有机器人在用的自建模板不能删", async () => {
+    setHandlers(handlers({ list_templates: [{ ...custom, used_by: ["小助理"] }] }));
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "流程模板" }));
+    await userEvent.click(await screen.findByRole("option", { name: /业务助手/ }));
+    expect(await screen.findByText("小助理 在用")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "删除" })).toBeDisabled();
+  });
+
+  test("新建：用 AI 起草出草稿，可改，创建后打开它", async () => {
+    setHandlers(handlers({ draft_template: "# 业务助手（{{GROUP_NAME}}）\n草稿\n", create_template: "custom-2" }));
+    await openPage();
+    await userEvent.click(screen.getByRole("button", { name: "新建模板" }));
+    const dlg = await screen.findByRole("dialog", { name: "新建流程模板" });
+    await userEvent.type(within(dlg).getByLabelText("名称"), "数据助手");
+    const create = within(dlg).getByRole("button", { name: "创建并编辑" });
+    expect(create).toBeDisabled();
+    await userEvent.type(within(dlg).getByLabelText("想让机器人做什么"), "查业绩");
+    await userEvent.click(within(dlg).getByRole("button", { name: "生成草稿" }));
+    expect(callsOf("draft_template")).toEqual([{ description: "名称：数据助手\n查业绩" }]);
+    const draft = await within(dlg).findByLabelText("草稿内容");
+    await userEvent.type(draft, "补充");
+    await userEvent.click(create);
+    await waitFor(() =>
+      expect(callsOf("create_template")).toEqual([{ title: "数据助手", description: "", content: "# 业务助手（{{GROUP_NAME}}）\n草稿\n补充" }]),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "新建流程模板" })).not.toBeInTheDocument());
+    await waitFor(() => expect(callsOf("get_template").at(-1)).toEqual({ name: "custom-2" }));
+  });
+
+  test("新建：复制现有模板；「复制为新模板」预选当前模板", async () => {
+    setHandlers(handlers({ create_template: "custom-3" }));
+    await openPage();
+    await userEvent.click(screen.getByRole("button", { name: "复制为新模板" }));
+    const dlg = await screen.findByRole("dialog", { name: "新建流程模板" });
+    expect(within(dlg).getByLabelText("名称")).toHaveValue("查 bug 副本");
+    await userEvent.click(within(dlg).getByRole("button", { name: "创建并编辑" }));
+    await waitFor(() => expect(callsOf("create_template")).toEqual([{ title: "查 bug 副本", description: "", content: "模板 bug-hunt {{GROUP_NAME}}" }]));
+  });
+
+  test("AI 起草失败时错误显示在弹窗里", async () => {
+    setHandlers(handlers({ draft_template: () => Promise.reject("本机没找到 Claude Code / Codex") }));
+    await openPage();
+    await userEvent.click(screen.getByRole("button", { name: "新建模板" }));
+    const dlg = await screen.findByRole("dialog", { name: "新建流程模板" });
+    await userEvent.type(within(dlg).getByLabelText("想让机器人做什么"), "查业绩");
+    await userEvent.click(within(dlg).getByRole("button", { name: "生成草稿" }));
+    expect(await within(dlg).findByRole("alert")).toHaveTextContent("本机没找到");
   });
 });
 

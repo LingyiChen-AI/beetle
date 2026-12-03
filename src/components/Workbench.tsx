@@ -58,6 +58,8 @@ export interface WorkbenchProps {
   onGoEnv: () => void;
   onGoProjects: () => void;
   onGoSkills: () => void;
+  /** 打开流程模板页并选中某个模板 */
+  onGoTemplates?: (name: string) => void;
   onChanged: () => Promise<void> | void;
   onDeleted: () => void;
 }
@@ -226,7 +228,7 @@ export default function Workbench(p: WorkbenchProps) {
         {p.tab === "groups" && (
           <GroupsTab view={p.view} runs={runs} projects={projects} onChanged={p.onChanged} onGoProjects={p.onGoProjects} />
         )}
-        {p.tab === "skills" && <SkillsTab view={p.view} onChanged={p.onChanged} />}
+        {p.tab === "skills" && <SkillsTab view={p.view} onChanged={p.onChanged} onGoTemplates={p.onGoTemplates} />}
         {p.tab === "logs" && (
           <LogsTab view={p.view} runs={runs} runId={p.runId} onOpenRun={p.onOpenRun} onGoEnv={p.onGoEnv} onReload={reloadRuns} />
         )}

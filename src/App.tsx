@@ -6,6 +6,7 @@ import {
   errText,
   isDevMock,
   listBots,
+  listTemplates,
   onBotState,
   onEnvInstallDone,
   onRunUpdated,
@@ -27,6 +28,7 @@ import DataSourcesPage from "./components/pages/DataSourcesPage";
 import EnvPage from "./components/pages/EnvPage";
 import ProjectsPage from "./components/pages/ProjectsPage";
 import SkillsPage from "./components/pages/SkillsPage";
+import TemplatesPage from "./components/pages/TemplatesPage";
 import SettingsPage from "./components/pages/SettingsPage";
 import Rail, { type Page } from "./components/Rail";
 import TitleBar from "./components/TitleBar";
@@ -39,7 +41,7 @@ const StatsPage = lazy(() => import("./components/pages/StatsPage"));
 import { Bot as BotGlyph, Plus } from "lucide-react";
 
 const TABS: Tab[] = ["overview", "groups", "skills", "logs", "config"];
-const PAGES: Page[] = ["bots", "stats", "projects", "datasources", "skills", "env", "settings"];
+const PAGES: Page[] = ["bots", "stats", "projects", "datasources", "templates", "skills", "env", "settings"];
 
 /** 开发 mock 下可用 #page=bots&bot=b1&tab=logs&run=r0 直接打开某个视图（方便截图）。 */
 function devInitialView(): { page?: Page; bot?: string; tab?: Tab; run?: string } {
@@ -59,6 +61,8 @@ function Shell() {
   const toast = useToast();
   const init = useMemo(devInitialView, []);
   const [page, setPage] = useState<Page>(init.page ?? "bots");
+  /** 从机器人的「技能与模板」跳到流程模板页：要选中的模板（空串 = 直接新建），seq 每次跳转递增 */
+  const [tplFocus, setTplFocus] = useState<{ name: string; seq: number } | null>(null);
   const [views, setViews] = useState<BotView[]>([]);
   const [botId, setBotId] = useState<string | null>(init.bot ?? null);
   const [tab, setTab] = useState<Tab>(init.tab ?? "overview");
@@ -80,7 +84,8 @@ function Shell() {
       .then(setReq)
       .catch(() => {});
     try {
-      const v = await listBots();
+      // 模板名称一起刷新：概览、向导完成页只拿得到模板键，靠这份缓存显示中文名称
+      const [v] = await Promise.all([listBots(), listTemplates().catch(() => null)]);
       setViews(v);
       setLoadError(null);
       if (firstLoad.current) {
@@ -258,6 +263,10 @@ function Shell() {
                 onGoEnv={() => setPage("env")}
                 onGoProjects={() => setPage("projects")}
                 onGoSkills={() => setPage("skills")}
+                onGoTemplates={(name) => {
+                  setTplFocus((f) => ({ name, seq: (f?.seq ?? 0) + 1 }));
+                  setPage("templates");
+                }}
                 onChanged={reload}
                 onDeleted={() => {
                   setBotId(null);
@@ -290,6 +299,7 @@ function Shell() {
           )}
           {page === "projects" && <ProjectsPage onGoDataSources={() => setPage("datasources")} />}
           {page === "datasources" && <DataSourcesPage />}
+          {page === "templates" && <TemplatesPage focus={tplFocus} />}
           {page === "skills" && <SkillsPage env={env} />}
           {page === "env" && <EnvPage env={env} checking={checking} onRecheck={checkEnv} />}
           {page === "settings" && <SettingsPage onOpenOnboarding={() => setOnboarding(true)} />}

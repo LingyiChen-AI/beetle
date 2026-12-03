@@ -29,6 +29,7 @@ import { ChipMultiSelect, Checkbox, EmptyState, HelpTip, Modal, QrCode, Segmente
 import { TRIGGER_MODES } from "../tabs/ConfigTab";
 import { AUTO_ONBOARD_DESC, defaultSlug, OWNER_HINT, TRIGGER_LABEL } from "../tabs/GroupsTab";
 import { templateName } from "../tabs/OverviewTab";
+import { NewTemplateDialog, titleOf } from "../pages/TemplatesPage";
 import Steps from "./Steps";
 
 export function newBot(): Bot {
@@ -93,6 +94,7 @@ export default function NewBotWizard({
   const [scanUrl, setScanUrl] = useState<string | null>(null);
   const [scanned, setScanned] = useState(false);
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
+  const [newTpl, setNewTpl] = useState(false);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [projectNames, setProjectNames] = useState<string[]>([]);
   const [trigger, setTrigger] = useState<Trigger>("owner");
@@ -328,10 +330,19 @@ export default function NewBotWizard({
               className={`opt tr ${form.template === t.name ? "on" : ""}`}
               onClick={() => setForm((f) => withTemplate(f, t.name))}
             >
-              <div style={{ fontWeight: 600 }}>{templateName(t.name)}</div>
-              <div style={{ color: "var(--muted)", fontSize: 12, marginTop: 4 }}>{t.builtin ? "内置" : "自建"}</div>
+              <div style={{ fontWeight: 600 }}>{titleOf(t)}</div>
+              <div className="line-clamp-2" style={{ color: "var(--muted)", fontSize: 12, marginTop: 4 }}>
+                {t.description || (t.builtin ? "内置" : "自建")}
+              </div>
             </button>
           ))}
+          <button type="button" className="opt tr" style={{ borderStyle: "dashed" }} onClick={() => setNewTpl(true)}>
+            <div className="flex items-center gap-1.5" style={{ fontWeight: 600 }}>
+              <Plus style={{ width: 14, height: 14 }} />
+              新建模板
+            </div>
+            <div style={{ color: "var(--muted)", fontSize: 12, marginTop: 4 }}>用 AI 起草或复制现有模板</div>
+          </button>
         </div>
         <div style={{ fontWeight: 600, margin: "16px 0 8px" }}>触发方式</div>
         <Seg label="触发方式" value={form.trigger_mode ?? "mention"} options={TRIGGER_MODES} onChange={(v) => set("trigger_mode", v)} />
@@ -529,8 +540,22 @@ export default function NewBotWizard({
   };
 
   return (
-    <Modal
-      title="新增机器人"
+    <>
+      {newTpl && (
+        <NewTemplateDialog
+          templates={templates}
+          onClose={() => setNewTpl(false)}
+          onCreated={(name) => {
+            setNewTpl(false);
+            listTemplates()
+              .then(setTemplates)
+              .catch(() => {});
+            setForm((f) => withTemplate(f, name));
+          }}
+        />
+      )}
+      <Modal
+        title="新增机器人"
       icon={BotIcon}
       subtitle="接入一个飞书应用，选好模板与技能，再绑定要服务的群"
       width={720}
@@ -583,5 +608,6 @@ export default function NewBotWizard({
         {body}
       </div>
     </Modal>
+    </>
   );
 }

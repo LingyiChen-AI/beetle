@@ -1,4 +1,4 @@
-// 技能中心：本产品自己做的技能，安装到本机 Claude Code / Codex，在自己的会话里直接用（不经过飞书群）。
+// 技能中心：本产品自己做的技能，安装到本机 Claude Code / Codex / Antigravity，在自己的会话里直接用（不经过飞书群）。
 // 安装时在弹窗里勾选装到哪里；有新版本显示「更新」，已装的按位置「卸载」。点卡片打开详情弹窗，可以浏览技能里的文件。
 // 查库用的数据源在独立的「数据源」页配置。
 import { Check, ChevronRight, Download, FolderOpen, Puzzle, RefreshCw, Trash2 } from "lucide-react";
@@ -228,7 +228,7 @@ export default function SkillsPage({ env }: { env: EnvItem[] }) {
     <>
       <PageHead
         title="技能中心"
-        sub="本产品自己做的技能，安装到本机 Claude Code / Codex，在自己的会话里直接使用"
+        sub="本产品自己做的技能，安装到本机 Claude Code / Codex / Antigravity，在自己的会话里直接使用"
         right={
           <button
             type="button"

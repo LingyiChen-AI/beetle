@@ -100,20 +100,20 @@ const catalog: CatalogEntry[] = [
   {
     name: "bug-hunt",
     display_name: "查 bug",
-    description: "在自己的 Claude Code / Codex 会话里说「帮我查这个 bug」：读群聊上下文、同步最新 release 代码、按关联的数据源只读查库、给出根因与修复建议，可追加到飞书文档",
+    description: "在自己的 Claude Code / Codex / Antigravity 会话里说「帮我查这个 bug」：读群聊上下文、同步最新 release 代码、按关联的数据源只读查库、给出根因与修复建议，可追加到飞书文档",
     version: "1.0.0",
     requires: ["python", "node", "lark_cli", "git"],
-    installed: { claude: "0.9.0", codex: null },
-    update_available: { claude: true, codex: false },
+    installed: { claude: "0.9.0", codex: null, agy: null },
+    update_available: { claude: true, codex: false, agy: false },
   },
   {
     name: "code-review",
     display_name: "代码审查",
-    description: "在自己的 Claude Code / Codex 会话里说「review 一下这个 PR <链接>」：拉取 PR、同步代码到 PR 最新提交、用 ocr 挑文件和规则逐文件审查，对照上一轮结果增量复审",
+    description: "在自己的 Claude Code / Codex / Antigravity 会话里说「review 一下这个 PR <链接>」：拉取 PR、同步代码到 PR 最新提交、用 ocr 挑文件和规则逐文件审查，对照上一轮结果增量复审",
     version: "1.0.0",
     requires: ["python", "git", "ocr"],
-    installed: { claude: null, codex: null },
-    update_available: { claude: false, codex: false },
+    installed: { claude: null, codex: null, agy: null },
+    update_available: { claude: false, codex: false, agy: false },
   },
 ];
 
@@ -174,7 +174,7 @@ const CATALOG_FILES: Record<string, string | null> = {
     "",
     "# 查 bug",
     "",
-    "在自己的 **Claude Code / Codex** 会话里说「帮我查这个 bug」即可使用。",
+    "在自己的 **Claude Code / Codex / Antigravity** 会话里说「帮我查这个 bug」即可使用。",
     "",
     "## 流程",
     "",
@@ -413,6 +413,17 @@ const templateText: Record<string, string> = {
 按群里的要求打包技能并发布。`,
 };
 const templateModified = new Set<string>(["bug-hunt"]);
+const BUILTIN_TPL: Record<string, [string, string]> = {
+  "bug-hunt": ["查 bug", "根据群聊定位线上 bug：同步最新代码、只读查库，给出根因和修复建议，按项目配置记录到文档 / issue / 工单"],
+  qa: ["需求答疑", "读代码回答群里关于功能、逻辑、需求实现的问题"],
+  "code-review": ["代码审查", "群里贴 Gitee / GitHub 的 PR 链接时自动审查，回复审查结论"],
+};
+const templateMeta: Record<string, { title: string; description: string }> = {
+  "freelink-assistant": { title: "业务助手", description: "使用咨询、按页面口径只读查业务数据、排查问题" },
+  "skill-release": { title: "技能发布", description: "按群里的要求打包技能并发布" },
+};
+const TPL_VARS = ["GROUP_NAME", "CHAT_ID", "PROJECTS_BLOCK", "DOC_URL", "SKILLS_DIR", "PYTHON", "NODE", "BEETLE_EXE"];
+const badVar = (content: string) => content.match(/\{\{([A-Z_]+)\}\}/g)?.find((v) => !TPL_VARS.includes(v.slice(2, -2)));
 const skillSettings: Record<string, Record<string, unknown>> = {};
 const SKILL_FIELDS: Record<string, unknown[]> = {};
 /** 本机已装的技能（list_local_skills） */
@@ -699,7 +710,44 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       return delay({ stdout, stderr }, 150);
     }
     case "list_templates":
-      return delay(Object.keys(templateText).map((name) => ({ name, builtin: ["bug-hunt", "qa", "code-review"].includes(name), modified: templateModified.has(name) })));
+      return delay(
+        Object.keys(templateText).map((name) => {
+          const b = BUILTIN_TPL[name];
+          return {
+            name,
+            builtin: !!b,
+            modified: templateModified.has(name),
+            title: b?.[0] ?? templateMeta[name]?.title ?? name,
+            description: b?.[1] ?? templateMeta[name]?.description ?? "",
+            used_by: bots.filter((x) => x.template === name).map((x) => x.name),
+          };
+        }),
+      );
+    case "create_template": {
+      const title = String(a.title ?? "").trim();
+      if (!title) throw "模板名称不能为空";
+      const bad = badVar(a.content as string);
+      if (bad) throw `模板里有未替换的变量：${bad}`;
+      const name = `custom-${Date.now().toString(36)}`;
+      templateText[name] = a.content as string;
+      templateMeta[name] = { title, description: String(a.description ?? "").trim() };
+      return delay(name);
+    }
+    case "update_template_meta":
+      templateMeta[a.name as string] = { title: String(a.title).trim(), description: String(a.description).trim() };
+      return delay(undefined);
+    case "delete_template": {
+      const users = bots.filter((x) => x.template === a.name).map((x) => x.name);
+      if (users.length) throw `还有机器人在用这份模板：${users.join("、")}。先在机器人的「技能与模板」里换成别的模板再删`;
+      delete templateText[a.name as string];
+      delete templateMeta[a.name as string];
+      return delay(undefined);
+    }
+    case "draft_template":
+      return delay(
+        `# 业务助手（{{GROUP_NAME}}）\n\n你是飞书群「{{GROUP_NAME}}」里的业务助手。按下面的描述工作：\n\n${a.description}\n\n## 可查的项目\n\n{{PROJECTS_BLOCK}}\n`,
+        1500,
+      );
     case "get_template": {
       const t = templateText[a.name as string];
       if (t == null) throw `模板不存在：${a.name}`;
@@ -707,7 +755,7 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
     }
     case "save_template": {
       const content = a.content as string;
-      const bad = content.match(/\{\{([A-Z_]+)\}\}/g)?.find((v) => !["GROUP_NAME", "CHAT_ID", "PROJECTS_BLOCK", "DBS_LIST", "DOC_URL", "SKILLS_DIR", "PYTHON", "NODE"].includes(v.slice(2, -2)));
+      const bad = badVar(content);
       if (bad) throw `模板里有未替换的变量：${bad}`;
       templateText[a.name as string] = content;
       templateModified.add(a.name as string);
@@ -766,7 +814,7 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       return delay({ path, size: content?.length ?? 2048, content, binary: content === null, too_large: false });
     }
     case "catalog_refresh_config":
-      return delay(catalog.reduce((n, c) => n + (c.installed.claude ? 1 : 0) + (c.installed.codex ? 1 : 0), 0));
+      return delay(catalog.reduce((n, c) => n + (c.installed.claude ? 1 : 0) + (c.installed.codex ? 1 : 0) + (c.installed.agy ? 1 : 0), 0));
     case "import_local_skill": {
       const name = String(a.dir).split(/[\\/]/).pop() || "local-skill";
       const s = { name, display_name: name, description: "从本地目录导入的技能", requires: [], builtin: false };

@@ -244,6 +244,11 @@ pub struct TemplateInfo {
     pub builtin: bool,
     /// 用户目录里有这份模板（内置模板被改过 / 自定义模板）。
     pub modified: bool,
+    /// 界面上显示的名称：内置模板固定，自建模板取 `_meta.json`，没有时用模板键。
+    pub title: String,
+    pub description: String,
+    /// 用这份模板的机器人名称。
+    pub used_by: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -288,11 +293,19 @@ pub fn list_templates_impl() -> Result<Vec<TemplateInfo>, String> {
     }
     custom.sort();
     let names = templates::BUILTIN_NAMES.iter().map(|s| s.to_string()).chain(custom);
+    let meta = crate::template_admin::read_meta();
+    let cfg = config::load().ok();
     Ok(names
-        .map(|name| TemplateInfo {
-            builtin: templates::builtin(&name).is_some(),
-            modified: user_files.contains(&name),
-            name,
+        .map(|name| {
+            let m = crate::template_admin::builtin_meta(&name).or_else(|| meta.get(&name).cloned()).unwrap_or_default();
+            TemplateInfo {
+                builtin: templates::builtin(&name).is_some(),
+                modified: user_files.contains(&name),
+                title: if m.title.is_empty() { name.clone() } else { m.title },
+                description: m.description,
+                used_by: cfg.as_ref().map(|c| crate::template_admin::used_by(c, &name)).unwrap_or_default(),
+                name,
+            }
         })
         .collect())
 }

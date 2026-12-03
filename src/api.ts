@@ -462,8 +462,27 @@ export interface TemplateInfo {
   name: string;
   builtin: boolean;
   modified: boolean;
+  /** 界面显示的名称（内置固定；自建取用户填的中文名，旧数据没有时等于 name） */
+  title?: string;
+  description?: string;
+  /** 正在用这份模板的机器人名称 */
+  used_by?: string[];
 }
-export const listTemplates = () => invoke<TemplateInfo[]>("list_templates");
+/** 模板键 → 中文名称，listTemplates 每次刷新；给只拿得到模板键的地方（概览、向导完成页）显示名称用。 */
+export const templateTitles = new Map<string, string>();
+export const listTemplates = async () => {
+  const list = await invoke<TemplateInfo[]>("list_templates");
+  for (const t of list) if (t.title) templateTitles.set(t.name, t.title);
+  return list;
+};
+/** 新建自建模板，返回模板键。 */
+export const createTemplate = (title: string, description: string, content: string) =>
+  invoke<string>("create_template", { title, description, content });
+export const updateTemplateMeta = (name: string, title: string, description: string) =>
+  invoke<void>("update_template_meta", { name, title, description });
+export const deleteTemplate = (name: string) => invoke<void>("delete_template", { name });
+/** 用本机 Claude Code / Codex 按描述起草一份模板正文（几十秒）。 */
+export const draftTemplate = (description: string) => invoke<string>("draft_template", { description });
 export const getTemplate = (name: string) => invoke<string>("get_template", { name });
 export const saveTemplate = (name: string, content: string) => invoke<void>("save_template", { name, content });
 export const resetTemplate = (name: string) => invoke<void>("reset_template", { name });
@@ -517,10 +536,11 @@ export const migrateLegacy = (stopBridge: boolean) =>
 export const importLocalSkill = (dir: string) => invoke<SkillInfo>("import_local_skill", { dir });
 
 // ───────────── 技能中心（src-tauri/src/catalog.rs）：本产品自己做的技能，安装到本机 Claude Code / Codex ─────────────
-export type SkillTarget = "claude" | "codex";
+export type SkillTarget = "claude" | "codex" | "agy";
 export const SKILL_TARGETS: { id: SkillTarget; label: string }[] = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
+  { id: "agy", label: "Antigravity" },
 ];
 export interface CatalogEntry {
   name: string;

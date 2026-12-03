@@ -1,7 +1,7 @@
 // 概览：今日运行 / 成功率 / 平均耗时 + 所在群 + 最近运行 + 模板技能摘要。
 import { Activity, ChevronRight, CircleCheck, Gauge, LayoutTemplate, Puzzle, ScrollText, Timer, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { botStats, type BotStats, type BotView, type RunRecord, type SkillInfo } from "../../api";
+import { botStats, templateTitles, type BotStats, type BotView, type RunRecord, type SkillInfo } from "../../api";
 import { fmtDur, hm, isToday, relTime, startOfDay } from "../../format";
 import { isTerminal } from "../../runs/merge";
 import { useDayStart } from "../../hooks/useDayStart";
@@ -11,7 +11,7 @@ import type { Tab } from "../Workbench";
 import { TRIGGER_LABEL } from "./GroupsTab";
 
 export const TEMPLATE_NAMES: Record<string, string> = { "bug-hunt": "查 bug", qa: "需求答疑", "code-review": "代码审查" };
-export const templateName = (t: string) => TEMPLATE_NAMES[t] ?? t;
+export const templateName = (t: string) => TEMPLATE_NAMES[t] ?? templateTitles.get(t) ?? t;
 
 /** 按运行记录统计（bot_stats 读不到时的兜底，也用于副标题明细）。 */
 export function statsFromRuns(runs: RunRecord[], now = Date.now()) {
