@@ -158,7 +158,8 @@ pub fn record_desc(p: &Project) -> String {
                     .ai_fields
                     .iter()
                     .map(|f| {
-                        let name = if f.field_name.is_empty() { &f.field_key } else { &f.field_name };
+                        let base = if f.field_name.is_empty() { &f.field_key } else { &f.field_name };
+                        let name = if f.optional { format!("{base}[选填]") } else { base.clone() };
                         if is_related_field(&f.field_type) {
                             format!("{name}（关联工作项，先 --plan 看可选名称再填）")
                         } else if f.options.is_empty() {
@@ -409,6 +410,8 @@ mod tests {
         });
         assert!(record_desc(&p).contains("工单发现版本（关联工作项，先 --plan 看可选名称再填）"));
         assert!(is_related_field("workitem_related_multi_select") && !is_related_field("select"));
+        p.meegle.as_mut().unwrap().ai_fields.last_mut().unwrap().optional = true;
+        assert!(record_desc(&p).contains("工单发现版本[选填]（关联工作项"));
         p.meegle.as_mut().unwrap().ai_fields.pop();
         {
             let m = p.meegle.as_mut().unwrap();

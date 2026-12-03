@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   errText,
   meegleForm,
+  meegleRelated,
   meegleSpaces,
   meegleStatus,
   meegleTypes,
@@ -70,12 +71,29 @@ export const clearMeegleCache = () => cache.clear();
 /** 默认用固定值的字段（工单模板这类和问题无关的）；其它下拉默认交给 AI 判断。 */
 const FIXED_BY_DEFAULT = (key: string, ty: string) => key === "template" || ty.includes("template");
 
-const aiOf = (f: MeegleForm["fields"][number]): MeegleAiField => ({
+type FF = MeegleForm["fields"][number];
+type Opt = { id: string; name: string };
+
+/** optional = 手动加进来的非必填字段。关联工作项字段不存可选项：版本会变，建单时现查。 */
+const aiOf = (f: FF, optional = false): MeegleAiField => ({
   field_key: f.field_key,
   field_name: f.field_name,
   field_type: f.field_type,
-  options: f.options,
-  fallback: f.default,
+  options: isRelated(f.field_type) ? [] : f.options,
+  fallback: isRelated(f.field_type) ? null : f.default,
+  ...(optional ? { optional: true } : {}),
+});
+
+/** 关联工作项字段的固定值必须是工作项 id（单个数字或数字数组 JSON）；旧配置里的版本文字不算。 */
+const isIdValue = (v: string) => /^\d+$/.test(v) || /^\[\s*\d+(\s*,\s*\d+)*\s*\]$/.test(v);
+
+/** 固定值：多选存 JSON 数组字符串；关联工作项字段带上类型，建单脚本据此换成数字 id。 */
+const fixedOf = (f: FF, opt: Opt): MeegleTarget["fields"][number] => ({
+  field_key: f.field_key,
+  field_name: f.field_name,
+  value: isMulti(f.field_type) || (isRelated(f.field_type) && f.field_type.includes("multi")) ? JSON.stringify([opt.id]) : opt.id,
+  label: opt.name,
+  ...(isRelated(f.field_type) ? { field_type: f.field_type } : {}),
 });
 
 const isMulti = (ty: string) => ty.startsWith("multi") && ty !== "multi_text";
@@ -87,14 +105,14 @@ export const isRelated = (ty: string) => {
 };
 
 /** AI 判断的可选范围限定为 allowed（按当前选项刷新名称；全被删掉时恢复全部）；默认值不在范围内就不兜底。 */
-export function narrowAi(f: MeegleForm["fields"][number], allowed: string[]): MeegleAiField {
+export function narrowAi(f: FF, allowed: string[], optional = false): MeegleAiField {
   const kept = f.options.filter((o) => allowed.includes(o.id));
   const options = kept.length ? kept : f.options;
-  return { ...aiOf(f), options, fallback: options.some((o) => o.id === f.default) ? f.default : null };
+  return { ...aiOf(f, optional), options, fallback: options.some((o) => o.id === f.default) ? f.default : null };
 }
 
 /** 表单加载后整理字段：已配置过的保持原样（固定值 / AI 判断）；新字段模板类用空间默认值固定，其它交给 AI 判断。
- *  AI 判断的字段顺便刷新可选项。只保留当前表单里需要选的字段。 */
+ *  AI 判断的字段顺便刷新可选项。必填字段全部保留；选填字段只保留用户加过的。 */
 export function syncFields(t: MeegleTarget, form: MeegleForm): Pick<MeegleTarget, "fields" | "ai_fields"> {
   const fields: MeegleTarget["fields"] = [];
   const ai_fields: MeegleAiField[] = [];
@@ -103,8 +121,9 @@ export function syncFields(t: MeegleTarget, form: MeegleForm): Pick<MeegleTarget
     if (f.auto) continue;
     const old = t.fields.find((x) => x.field_key === f.field_key);
     if (isRelated(f.field_type)) {
-      // 关联工作项字段只能交给建单脚本按名称匹配；旧配置里填的固定文字建单必失败，丢掉
-      ai_fields.push(aiOf(f));
+      // 固定值只认工作项 id；旧配置里填的版本文字建单必失败，改回 AI 判断
+      if (old && isIdValue(old.value)) fields.push({ ...old, field_type: f.field_type });
+      else ai_fields.push(aiOf(f));
       continue;
     }
     if (old) {
@@ -117,7 +136,13 @@ export function syncFields(t: MeegleTarget, form: MeegleForm): Pick<MeegleTarget
       continue;
     }
     const opt = f.options.find((o) => o.id === f.default) ?? f.options[0];
-    if (opt) fields.push({ field_key: f.field_key, field_name: f.field_name, value: isMulti(f.field_type) ? JSON.stringify([opt.id]) : opt.id, label: opt.name });
+    if (opt) fields.push(fixedOf(f, opt));
+  }
+  for (const f of form.optional ?? []) {
+    const old = t.fields.find((x) => x.field_key === f.field_key);
+    const prev = prevAi.find((x) => x.field_key === f.field_key);
+    if (old && (!isRelated(f.field_type) || isIdValue(old.value))) fields.push(isRelated(f.field_type) ? { ...old, field_type: f.field_type } : old);
+    else if (prev || old) ai_fields.push(prev && !isRelated(f.field_type) && f.options.length ? narrowAi(f, prev.options.map((o) => o.id), true) : aiOf(f, true));
   }
   return { fields, ai_fields };
 }
@@ -193,12 +218,52 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
   }, [may, t.project_key, t.work_item_type]);
 
   const ai = t.ai_fields ?? [];
-  const setField = (key: string, name: string, value: string, label: string) =>
+  const optionalKeys = new Set((form?.optional ?? []).map((f) => f.field_key));
+  const isOpt = (f: FF) => optionalKeys.has(f.field_key);
+  /** 选填字段里已经加进来的（固定值或 AI 判断），和还能加的。 */
+  const added = (form?.optional ?? []).filter((f) => t.fields.some((x) => x.field_key === f.field_key) || ai.some((x) => x.field_key === f.field_key));
+  const addable = (form?.optional ?? []).filter((f) => !added.includes(f));
+
+  // 关联工作项字段（如版本）的可选工作项：按关联的空间 + 类型现查（走缓存，点刷新重查）
+  const [rel, setRel] = useState<Record<string, Opt[] | string>>({});
+  const relKeys = [...(form?.fields ?? []), ...added]
+    .filter((f) => isRelated(f.field_type))
+    .flatMap((f) => (f.related ?? []).map((r) => `${r.project_key}:${r.work_item_type}`));
+  const relSig = [...new Set(relKeys)].sort().join("|");
+  useEffect(() => {
+    let live = true;
+    for (const key of relSig ? relSig.split("|") : []) {
+      const [pk, wt] = key.split(":");
+      cached(`rel:${key}`, () => meegleRelated(pk, wt))
+        .then((v) => live && setRel((m) => ({ ...m, [key]: v })))
+        .catch((e) => live && setRel((m) => ({ ...m, [key]: errText(e) })));
+    }
+    return () => {
+      live = false;
+    };
+  }, [relSig]);
+  /** 字段的可选项：关联工作项字段用现查的工作项（null = 还在读，字符串 = 读取失败），其它用下拉选项。 */
+  const optsOf = (f: FF): Opt[] | string | null => {
+    if (!isRelated(f.field_type)) return f.options;
+    const got = (f.related ?? []).map((r) => rel[`${r.project_key}:${r.work_item_type}`]);
+    const err = got.find((x) => typeof x === "string");
+    if (err) return err;
+    if (got.some((x) => x === undefined)) return null;
+    return got.flatMap((x) => x as Opt[]);
+  };
+
+  const setFixed = (f: FF, entry: MeegleTarget["fields"][number] | null) =>
     onChange({
       ...t,
-      ai_fields: ai.filter((x) => x.field_key !== key),
-      fields: [...t.fields.filter((x) => x.field_key !== key), ...(value ? [{ field_key: key, field_name: name, value, label }] : [])],
+      ai_fields: ai.filter((x) => x.field_key !== f.field_key),
+      fields: [...t.fields.filter((x) => x.field_key !== f.field_key), ...(entry ? [entry] : [])],
     });
+  const addField = (key: string) => {
+    const f = form?.optional.find((x) => x.field_key === key);
+    if (f) onChange({ ...t, ai_fields: [...ai.filter((x) => x.field_key !== key), aiOf(f, true)] });
+  };
+  const removeField = (f: FF) =>
+    onChange({ ...t, fields: t.fields.filter((x) => x.field_key !== f.field_key), ai_fields: ai.filter((x) => x.field_key !== f.field_key) });
   const cands = candidatesOf(t);
   const prioAi = ai.some((x) => x.field_key === "priority" || x.field_name.includes("优先级"));
   /** 加候选处理人；还没有默认处理人时，第一个加的就是默认。 */
@@ -216,23 +281,20 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
     const cur = ai.find((x) => x.field_key === f.field_key)?.options.map((o) => o.id) ?? f.options.map((o) => o.id);
     const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
     if (next.length === 0) return;
-    onChange({ ...t, ai_fields: ai.map((x) => (x.field_key === f.field_key ? narrowAi(f, next) : x)) });
+    onChange({ ...t, ai_fields: ai.map((x) => (x.field_key === f.field_key ? narrowAi(f, next, isOpt(f)) : x)) });
   };
   /** 切换某字段由 AI 判断 / 固定值；切到固定值时先用空间默认值占上。 */
   const setAi = (f: MeegleForm["fields"][number], on: boolean) => {
     if (on) {
-      onChange({ ...t, fields: t.fields.filter((x) => x.field_key !== f.field_key), ai_fields: [...ai.filter((x) => x.field_key !== f.field_key), aiOf(f)] });
+      onChange({ ...t, fields: t.fields.filter((x) => x.field_key !== f.field_key), ai_fields: [...ai.filter((x) => x.field_key !== f.field_key), aiOf(f, isOpt(f))] });
       return;
     }
-    const opt = f.options.find((o) => o.id === f.default) ?? f.options[0];
-    onChange({
-      ...t,
-      ai_fields: ai.filter((x) => x.field_key !== f.field_key),
-      fields: [
-        ...t.fields.filter((x) => x.field_key !== f.field_key),
-        ...(opt ? [{ field_key: f.field_key, field_name: f.field_name, value: isMulti(f.field_type) ? JSON.stringify([opt.id]) : opt.id, label: opt.name }] : []),
-      ],
-    });
+    const opts = optsOf(f);
+    const list = Array.isArray(opts) ? opts : [];
+    const opt = list.find((o) => o.id === f.default) ?? list[0];
+    if (opt) setFixed(f, fixedOf(f, opt));
+    // 文字字段 / 版本还没读到：先切成固定值、值留空，等用户填
+    else onChange({ ...t, ai_fields: ai.filter((x) => x.field_key !== f.field_key), fields: [...t.fields.filter((x) => x.field_key !== f.field_key), { field_key: f.field_key, field_name: f.field_name, value: "", label: "" }] });
   };
 
   const searchUsers = useCallback(
@@ -243,7 +305,7 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
   const busy = running.has("meegle_cli") || running.has("meegle_login");
   const missing = form ? missingFields(t, form) : [];
   const autos = form?.fields.filter((f) => f.auto) ?? [];
-  const pickable = form?.fields.filter((f) => !f.auto) ?? [];
+  const pickable = [...(form?.fields.filter((f) => !f.auto) ?? []), ...added];
 
   const status = !st ? (
     <span className="chip c-mut">检测中…</span>
@@ -335,42 +397,66 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
             <div>
               <div className="flex items-baseline" style={{ gap: 8, marginBottom: 6 }}>
                 <span className="lbl" style={{ margin: 0 }}>
-                  必填字段
+                  建单字段
                 </span>
-                {autos.length > 0 && (
-                  <span style={{ fontSize: 12, color: "var(--dim)" }} data-testid={`mg-auto-${k}`}>
-                    {autos.map((f) => f.field_name).join("、")} 由机器人自动填写
-                  </span>
-                )}
+                <span style={{ fontSize: 12, color: "var(--dim)" }} data-testid={`mg-auto-${k}`}>
+                  必填字段按飞书项目的建单配置自动读取
+                  {autos.length > 0 && `，${autos.map((f) => f.field_name).join("、")} 由机器人自动填写`}
+                </span>
               </div>
               <div className="grid" style={{ border: "1px solid var(--line)", borderRadius: 8 }}>
                 {pickable.map((f, i) => {
                   const cur = t.fields.find((x) => x.field_key === f.field_key);
                   const isAi = ai.some((x) => x.field_key === f.field_key);
-                  const multi = isMulti(f.field_type);
                   const related = isRelated(f.field_type);
-                  const curId = cur ? (multi ? ((JSON.parse(cur.value) as string[])[0] ?? null) : cur.value) : null;
+                  const multi = isMulti(f.field_type) || (related && f.field_type.includes("multi"));
+                  const optional = isOpt(f);
+                  const opts = optsOf(f);
+                  const list = Array.isArray(opts) ? opts : [];
+                  const curId = cur?.value ? (multi && cur.value.startsWith("[") ? String((JSON.parse(cur.value) as (string | number)[])[0] ?? "") || null : cur.value) : null;
+                  const textual = !related && f.options.length === 0;
+                  const loading = (
+                    <span style={{ fontSize: 12, color: typeof opts === "string" ? "var(--danger-fg)" : "var(--dim)" }}>
+                      {typeof opts === "string" ? `读取可选${f.field_name}失败：${opts}` : `正在读取可选${f.field_name}…`}
+                    </span>
+                  );
                   return (
                     <div
                       key={f.field_key}
                       className="grid items-center"
-                      style={{ gridTemplateColumns: "96px 128px minmax(0, 1fr)", gap: 12, padding: "8px 12px", borderTop: i ? "1px solid var(--line)" : undefined, minHeight: 48 }}
+                      style={{ gridTemplateColumns: "96px 128px minmax(0, 1fr) 24px", gap: 12, padding: "8px 12px", borderTop: i ? "1px solid var(--line)" : undefined, minHeight: 48 }}
+                      data-testid={`mg-row-${k}-${f.field_key}`}
                     >
-                      <label htmlFor={`mg-f-${k}-${f.field_key}`} className="truncate" style={{ fontSize: 13 }} title={f.field_name}>
-                        {f.field_name}
+                      <label htmlFor={`mg-f-${k}-${f.field_key}`} className="min-w-0" style={{ fontSize: 13, lineHeight: 1.3 }} title={f.field_name}>
+                        <span className="block truncate">{f.field_name}</span>
+                        {optional && <span style={{ fontSize: 11, color: "var(--dim)" }}>选填</span>}
                       </label>
                       <div className="seg" role="group" aria-label={`${f.field_name}怎么填`}>
                         <button type="button" aria-pressed={isAi} data-testid={`mg-ai-${k}-${f.field_key}`} className={isAi ? "on" : ""} onClick={() => setAi(f, true)}>
                           AI 判断
                         </button>
-                        {!related && (
-                          <button type="button" aria-pressed={!isAi} className={!isAi ? "on" : ""} onClick={() => setAi(f, false)}>
-                            固定值
-                          </button>
-                        )}
+                        <button type="button" aria-pressed={!isAi} data-testid={`mg-fix-${k}-${f.field_key}`} className={!isAi ? "on" : ""} onClick={() => setAi(f, false)}>
+                          固定值
+                        </button>
                       </div>
                       {isAi ? (
-                        f.options.length ? (
+                        related ? (
+                          <div className="flex min-w-0 flex-wrap items-center" style={{ gap: 4, padding: "4px 0" }} data-testid={`mg-ai-note-${k}-${f.field_key}`}>
+                            {list.length === 0 && typeof opts !== "string" && opts !== null && <span style={{ fontSize: 12, color: "var(--danger-fg)" }}>飞书项目里还没有可选的{f.field_name}，先去建好</span>}
+                            {opts === null || typeof opts === "string" ? loading : null}
+                            {list.slice(0, 6).map((o, j) => (
+                              <span key={o.id} className={`chip ${j === 0 ? "c-blue" : "c-mut"}`} style={{ height: 22 }} title={j === 0 ? "最新" : undefined}>
+                                {o.name}
+                              </span>
+                            ))}
+                            {list.length > 6 && <span style={{ fontSize: 11, color: "var(--dim)" }}>等 {list.length} 个</span>}
+                            {list.length > 0 && (
+                              <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 4 }}>
+                                {optional ? "按问题选，判断不出就不填" : `按问题选，对不上时填最新的 ${list[0].name} 并注明`}
+                              </span>
+                            )}
+                          </div>
+                        ) : f.options.length ? (
                           <div className="flex min-w-0 flex-wrap items-center" style={{ gap: 4, padding: "4px 0" }} data-testid={`mg-ai-note-${k}-${f.field_key}`}>
                             {f.options.map((o) => {
                               const aiF = ai.find((x) => x.field_key === f.field_key);
@@ -392,31 +478,67 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
                             {(() => {
                               const fb = ai.find((x) => x.field_key === f.field_key)?.fallback;
                               const name = f.options.find((o) => o.id === fb)?.name;
-                              return name ? <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 4 }}>拿不准时用 {name}</span> : null;
+                              if (name) return <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 4 }}>拿不准时用 {name}</span>;
+                              return optional ? <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 4 }}>判断不出就不填</span> : null;
                             })()}
                           </div>
                         ) : (
                           <div style={{ fontSize: 12, color: "var(--muted)" }} data-testid={`mg-ai-note-${k}-${f.field_key}`}>
-                            {related ? "建单时按名称自动匹配飞书项目里的工作项（如版本），对不上时填最新的并注明" : "按问题填写文字"}
+                            {optional ? "按问题填写文字，判断不出就不填" : "按问题填写文字"}
                           </div>
                         )
-                      ) : f.options.length === 0 ? (
-                        <input id={`mg-f-${k}-${f.field_key}`} className="inp" value={cur?.value ?? ""} onChange={(e) => setField(f.field_key, f.field_name, e.target.value, e.target.value)} />
+                      ) : textual ? (
+                        <input
+                          id={`mg-f-${k}-${f.field_key}`}
+                          className="inp"
+                          value={cur?.value ?? ""}
+                          onChange={(e) => setFixed(f, { field_key: f.field_key, field_name: f.field_name, value: e.target.value, label: e.target.value })}
+                        />
+                      ) : related && list.length === 0 ? (
+                        loading
                       ) : (
                         <Select
                           id={`mg-f-${k}-${f.field_key}`}
                           testId={`mg-f-${k}-${f.field_key}`}
                           size="sm"
-                          invalid={!cur}
+                          invalid={!curId}
                           value={curId}
-                          options={f.options.map((o) => ({ value: o.id, label: o.name }))}
-                          onChange={(id) => setField(f.field_key, f.field_name, multi ? JSON.stringify([id]) : id, f.options.find((o) => o.id === id)?.name ?? id)}
+                          placeholder={related ? `选择${f.field_name}` : "请选择"}
+                          options={list.map((o, j) => ({ value: o.id, label: related && j === 0 ? `${o.name}（最新）` : o.name }))}
+                          onChange={(id) => {
+                            const o = list.find((x) => x.id === id);
+                            if (o) setFixed(f, fixedOf(f, o));
+                          }}
                         />
+                      )}
+                      {optional ? (
+                        <button type="button" className="btn btn-ghost btn-sm tr" style={{ padding: 0, width: 24 }} aria-label={`移除${f.field_name}`} title="移除这个选填字段" onClick={() => removeField(f)}>
+                          <X />
+                        </button>
+                      ) : (
+                        <span />
                       )}
                     </div>
                   );
                 })}
                 {pickable.length === 0 && <div style={{ padding: "10px 12px", fontSize: 12, color: "var(--muted)" }}>没有需要选的必填字段</div>}
+                {addable.length > 0 && (
+                  <div className="flex items-center" style={{ gap: 12, padding: "8px 12px", borderTop: "1px solid var(--line)" }}>
+                    <div style={{ width: 236 }}>
+                      <Select
+                        id={`mg-add-${k}`}
+                        testId={`mg-add-${k}`}
+                        ariaLabel="添加选填字段"
+                        size="sm"
+                        placeholder="＋ 添加选填字段"
+                        value={null}
+                        options={addable.map((f) => ({ value: f.field_key, label: f.field_name }))}
+                        onChange={(key) => addField(key)}
+                      />
+                    </div>
+                    <span style={{ fontSize: 12, color: "var(--dim)" }}>想让机器人建单时多填几个字段（如严重程度、发现版本），从这里加</span>
+                  </div>
+                )}
               </div>
             </div>
           )}

@@ -270,6 +270,9 @@ pub struct MeegleField {
     /// 界面上显示的选项名
     #[serde(default)]
     pub label: String,
+    /// 字段类型；关联工作项字段（固定选了某个版本）建单时要把 value 换成数字 id
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub field_type: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +288,9 @@ pub struct MeegleAiField {
     /// AI 没给值时用的选项 id（空间默认值）
     #[serde(default)]
     pub fallback: Option<String>,
+    /// 非必填、用户手动加进来的字段：AI 没给值就不填，不报错
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

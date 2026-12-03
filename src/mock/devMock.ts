@@ -787,6 +787,12 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
           { field_key: "issue_reporter", field_name: "报告人", field_type: "multi_user", options: [], default: null, auto: "自动填：当前登录的飞书项目用户" },
           { field_key: "bug_classification", field_name: "涉及端", field_type: "select", options: [{ id: "c1", name: "客户端" }, { id: "c2", name: "服务端" }], default: null, auto: null },
           { field_key: "template", field_name: "缺陷类型", field_type: "work_item_template", options: [{ id: "t1", name: "用户反馈缺陷" }, { id: "t2", name: "测试反馈缺陷" }], default: null, auto: null },
+          { field_key: "field_ver", field_name: "工单发现版本", field_type: "workitem_related_select", options: [], default: null, auto: null, related: [{ project_key: "pk_demo", work_item_type: "version" }] },
+        ],
+        optional: [
+          { field_key: "severity", field_name: "严重程度", field_type: "select", options: [{ id: "s1", name: "致命" }, { id: "s2", name: "严重" }, { id: "s3", name: "一般" }], default: null, auto: null, related: [] },
+          { field_key: "discovery_version", field_name: "发现版本", field_type: "workitem_related_multi_select", options: [], default: null, auto: null, related: [{ project_key: "pk_demo", work_item_type: "version" }] },
+          { field_key: "field_note", field_name: "研发备注", field_type: "text", options: [], default: null, auto: null, related: [] },
         ],
         roles: [
           { role_id: "reporter", role_name: "报告人" },
@@ -794,6 +800,12 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
         ],
         suggested_role: "r_fix",
       });
+    case "meegle_related":
+      return delay([
+        { id: "7172825369", name: "2.4.3" },
+        { id: "7165839476", name: "2.4.2" },
+        { id: "7150000001", name: "2.4.1" },
+      ]);
     case "meegle_users":
       return delay(String(a.query).trim() ? [{ user_key: "u_1", name: "李四", email: "lisi@example.com" }] : []);
     case "lark_tasklists":

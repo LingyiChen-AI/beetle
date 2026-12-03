@@ -250,6 +250,8 @@ class FakeRelCli(FakeCli):
         if head == ("workitem", "meta-fields"):
             self.calls.append(args)
             return {"list": [{"field_key": "field_3d90a0", "field_type": "workitem_related_select",
+                              "related_work_item_info": [{"project_key": "pk1", "work_item_type": "ver_t"}]},
+                             {"field_key": "discovery_version", "field_type": "workitem_related_multi_select",
                               "related_work_item_info": [{"project_key": "pk1", "work_item_type": "ver_t"}]}]}
         if head == ("workitem", "query") and "`ver_t`" in args[args.index("--mql") + 1]:
             self.calls.append(args)
@@ -301,3 +303,41 @@ def test_plan_lists_related_candidates_newest_first():
     assert "--field 工单发现版本=<2.4.10/2.4.3/2.4.2/2.3.4（关联工作项，填名称；对不上时填最新的）>" in out.getvalue()
     # 不给现查结果时也不报错，只说明怎么填
     assert "关联工作项名称，建单时现查换成 id" in bm.describe_plan("demo", {"record": {"meegle": True}, "meegle": REL_CFG})
+
+
+def test_fixed_related_version_sent_as_number(tmp_path):
+    # 界面里固定选了某个版本：存的是工作项 id 字符串，建单要数字；不现查版本
+    cfg = {**CFG, "ai_fields": [], "fields": list(CFG.get("fields") or []) + [
+        {"field_key": "field_3d90a0", "field_name": "工单发现版本", "value": "7165839476", "label": "2.4.2",
+         "field_type": "workitem_related_select"},
+        {"field_key": "discovery_version", "field_name": "发现版本", "value": "[\"7165839476\"]", "label": "2.4.2",
+         "field_type": "workitem_related_multi_select"},
+    ]}
+    cli = FakeRelCli()
+    code, _, err = run_main(tmp_path, cli, project={"record": {"meegle": True}, "meegle": cfg})
+    assert code == 0, err
+    f = cli.created_fields()
+    assert f["field_3d90a0"] == 7165839476
+    assert f["discovery_version"] == "[7165839476]"
+
+
+def test_optional_fields_skipped_when_not_given(tmp_path):
+    # 手动加的选填字段：没给值不报错也不填；给了照常换成 id
+    cfg = {**REL_CFG, "ai_fields": REL_CFG["ai_fields"] + [
+        {"field_key": "severity", "field_name": "严重程度", "field_type": "select",
+         "options": [{"id": "s1", "name": "致命"}], "fallback": None, "optional": True},
+        {"field_key": "discovery_version", "field_name": "发现版本", "field_type": "workitem_related_multi_select",
+         "options": [], "fallback": None, "optional": True},
+    ]}
+    proj = {"record": {"meegle": True}, "meegle": cfg}
+    cli = FakeRelCli()
+    code, _, err = run_main(tmp_path, cli, project=proj, extra=["--field", "工单发现版本=2.4.2"])
+    assert code == 0, err
+    f = cli.created_fields()
+    assert "severity" not in f and "discovery_version" not in f
+    cli = FakeRelCli()
+    code, _, err = run_main(tmp_path, cli, project=proj, extra=["--field", "工单发现版本=2.4.2", "--field", "严重程度=致命", "--field", "发现版本=2.4.3"])
+    assert code == 0, err
+    f = cli.created_fields()
+    assert f["severity"] == "s1" and f["discovery_version"] == "[7172825369]"
+    assert "严重程度=<致命；选填，不确定就不传>" in bm.describe_plan("demo", proj)

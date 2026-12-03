@@ -231,10 +231,12 @@ def resolve_related_fields(client, cfg, given, notes):
         if not is_related(f.get("field_type")):
             continue
         key, name = f.get("field_key"), f.get("field_name") or f.get("field_key")
+        raw = given.get(name, given.get(key))
+        if raw is None and f.get("optional"):
+            continue  # 手动加的非必填字段：没给值就不填
         cands = client.related_candidates(pk, wt, key)
         if not cands:
             raise MeegleError(f"「{name}」要关联的工作项在飞书项目里一个都没有，请先在飞书项目里建好再建单", EXIT_USAGE)
-        raw = given.get(name, given.get(key))
         hit = match_related(cands, raw)
         if not hit:
             hit = max(cands, key=_version_key)
@@ -248,6 +250,19 @@ def _is_multi_related(ty):
     return "multi" in (ty or "").lower()
 
 
+def _fixed_value(f):
+    """固定值字段：关联工作项（界面里选了某个版本）存的是工作项 id 字符串，建单要数字（多选为数字列表的 JSON）。"""
+    v = f["value"]
+    if not is_related(f.get("field_type")):
+        return v
+    try:
+        ids = json.loads(v) if str(v).startswith("[") else [v]
+        ids = [int(x) for x in ids]
+    except (ValueError, TypeError):
+        return v
+    return json.dumps(ids) if _is_multi_related(f.get("field_type")) else ids[0]
+
+
 def resolve_ai_fields(cfg, given):
     """AI 判断的字段：按字段名 / key 取机器人给的值，换成选项 id；没给的用默认值；都没有的列进错误。
     关联工作项类字段不在这里处理（要联网现查，见 `resolve_related_fields`）。"""
@@ -259,6 +274,8 @@ def resolve_ai_fields(cfg, given):
         opts = f.get("options") or []
         raw = given.get(name, given.get(key))
         if raw is None:
+            if f.get("optional"):
+                continue  # 手动加的非必填字段：没给值就不填
             if f.get("fallback"):
                 values[key] = json.dumps([f["fallback"]]) if _is_multi(f.get("field_type")) else f["fallback"]
             else:
@@ -311,7 +328,7 @@ def build_fields(cfg, title, body, me_key, required, role_ids, given=None, assig
     values = {"name": title, "description": body}
     for f in cfg.get("fields") or []:
         if f.get("field_key") and f.get("value") not in (None, ""):
-            values[f["field_key"]] = f["value"]
+            values[f["field_key"]] = _fixed_value(f)
     values.update(resolve_ai_fields(cfg, given or {}))
     values.update(related or {})
     missing = []
@@ -379,6 +396,11 @@ def _plan_choices(f, related):
     return "/".join(o["name"] for o in f.get("options") or []) or "文字"
 
 
+def _plan_field(f, related):
+    opt = "；选填，不确定就不传" if f.get("optional") else ""
+    return f"--field {f.get('field_name') or f.get('field_key')}=<{_plan_choices(f, related)}{opt}>"
+
+
 def plan_related(client, project):
     """--plan 时现查关联工作项字段的可选名称（按版本号从新到旧）；查不了就不列，不影响 --plan。"""
     cfg = project.get("meegle") or {}
@@ -409,8 +431,7 @@ def describe_plan(name, project, related=None):
     role = (cfg.get("role") or {}).get("role_name") or "—"
     fields = "、".join(f"{f.get('field_name') or f.get('field_key')}={f.get('label') or f.get('value')}" for f in cfg.get("fields") or [])
     judge = "；".join(
-        f"--field {f.get('field_name') or f.get('field_key')}=<{_plan_choices(f, related)}>"
-        for f in cfg.get("ai_fields") or [])
+        _plan_field(f, related) for f in cfg.get("ai_fields") or [])
     return (f"项目 {name}：飞书项目空间 {cfg.get('space_name') or cfg['project_key']}，"
             f"类型 {cfg.get('work_item_type_name') or cfg.get('work_item_type') or 'issue'}，处理人 {who}（{role}）"
             + (f"，固定字段 {fields}" if fields else "")

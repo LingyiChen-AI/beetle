@@ -127,7 +127,7 @@ export interface MeegleTarget {
   work_item_type: string;
   work_item_type_name: string;
   /** 建单固定带上的字段；value 是 CLI 建单要的格式（选项 id，多选为 JSON 数组字符串） */
-  fields: { field_key: string; field_name: string; value: string; label: string }[];
+  fields: { field_key: string; field_name: string; value: string; label: string; field_type?: string }[];
   /** 建单时由 AI 按问题判断的字段：存可选项，fallback = AI 没给值时用的选项 id */
   ai_fields: MeegleAiField[];
   /** 默认处理人：分派规则没写、或判断不出时用 */
@@ -147,6 +147,8 @@ export interface MeegleAiField {
   field_type: string;
   options: { id: string; name: string }[];
   fallback: string | null;
+  /** 非必填、手动加进来的字段：AI 没给值就不填 */
+  optional?: boolean;
 }
 
 export interface MeegleStatus {
@@ -173,9 +175,13 @@ export interface MeegleFormField {
   default: string | null;
   /** 建单时自动填的说明；有值时界面只展示 */
   auto: string | null;
+  /** 关联工作项字段关联到的空间 + 类型（可选工作项用 meegleRelated 现查） */
+  related: { project_key: string; work_item_type: string }[];
 }
 export interface MeegleForm {
   fields: MeegleFormField[];
+  /** 非必填、可以手动加进来配置的字段 */
+  optional: MeegleFormField[];
   roles: { role_id: string; role_name: string }[];
   suggested_role: string | null;
 }
@@ -358,6 +364,9 @@ export const meegleStatus = () => invoke<MeegleStatus>("meegle_status");
 export const meegleSpaces = () => invoke<MeegleSpace[]>("meegle_spaces");
 export const meegleTypes = (projectKey: string) => invoke<MeegleType[]>("meegle_types", { projectKey });
 export const meegleForm = (projectKey: string, workItemType: string) => invoke<MeegleForm>("meegle_form", { projectKey, workItemType });
+/** 关联工作项字段可选的工作项（如版本），按版本号从新到旧。 */
+export const meegleRelated = (projectKey: string, workItemType: string) =>
+  invoke<{ id: string; name: string }[]>("meegle_related", { projectKey, workItemType });
 export const meegleUsers = (query: string) => invoke<MeegleUserHit[]>("meegle_users", { query });
 export const larkTasklists = () => invoke<Tasklist[]>("lark_tasklists");
 export const larkUsers = (query: string) => invoke<LarkUserHit[]>("lark_users", { query });

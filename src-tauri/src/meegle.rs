@@ -114,6 +114,14 @@ pub struct FormField {
     pub default: Option<String>,
     /// 建单时自动填、不用选的说明（如「名称」取 bug 标题）；Some 时界面只展示不让选
     pub auto: Option<String>,
+    /// 关联工作项字段（如「工单发现版本」）关联到的空间 + 类型；可选的工作项用 `meegle_related` 现查
+    pub related: Vec<RelRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RelRef {
+    pub project_key: String,
+    pub work_item_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -126,6 +134,8 @@ pub struct Role {
 pub struct MeegleForm {
     /// 建单必填字段
     pub fields: Vec<FormField>,
+    /// 非必填、可以手动加进来配置的字段（下拉 / 单选 / 文字 / 数字 / 关联工作项）
+    pub optional: Vec<FormField>,
     pub roles: Vec<Role>,
     /// 猜的「处理人」角色 id
     pub suggested_role: Option<String>,
@@ -201,32 +211,75 @@ fn auto_note(key: &str, ty: &str) -> Option<String> {
 }
 
 /// `meta-create-fields`（必填字段）+ `meta-fields`（选项）+ `meta-roles` → 表单。
-pub fn build_form(required: &Value, fields: &Value, roles: &Value) -> MeegleForm {
+/// 字段类型统一成下划线写法：`meta-fields` 返回 `multi-select`，`meta-create-fields` 返回 `multi_select`。
+pub fn norm_type(ty: &str) -> String {
+    ty.replace('-', "_")
+}
+
+/// 能手动加进来配置的类型：下拉、单选、文字、数字、关联工作项；人员、日期、附件、系统字段等不行。
+fn addable(key: &str, ty: &str) -> bool {
+    const SYSTEM: [&str; 8] = ["name", "description", "template", "work_item_type_key", "current_status_operator_role", "work_item_id", "auto_number", "template_version"];
+    if SYSTEM.contains(&key) {
+        return false;
+    }
+    matches!(ty, "select" | "multi_select" | "radio" | "text" | "multi_text" | "number") || crate::templates::is_related_field(ty)
+}
+
+fn options_of(meta: Option<&&Value>) -> Vec<Opt> {
+    meta.map(|f| list(f, &["option"]))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|o| !o["disabled"].as_bool().unwrap_or(false))
+        .map(|o| Opt { id: s(o, "option_id"), name: s(o, "option_name") })
+        .filter(|o| !o.id.is_empty())
+        .collect()
+}
+
+fn related_of(meta: Option<&&Value>, pk: &str) -> Vec<RelRef> {
+    meta.map(|f| list(&f["related_work_item_info"], &[]))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| RelRef { project_key: Some(s(r, "project_key")).filter(|x| !x.is_empty()).unwrap_or_else(|| pk.to_string()), work_item_type: s(r, "work_item_type") })
+        .filter(|r| !r.work_item_type.is_empty())
+        .collect()
+}
+
+/// `meta-create-fields`（必填字段）+ `meta-fields`（全部字段和选项）+ `meta-roles` → 表单。
+/// `pk` 是当前空间，关联工作项没写空间时用它。
+pub fn build_form(required: &Value, fields: &Value, roles: &Value, pk: &str) -> MeegleForm {
     let all = list(fields, &["list", "fields"]);
-    let form_fields = list(required, &["FieldConfList", "list"])
+    let form_fields: Vec<FormField> = list(required, &["FieldConfList", "list"])
         .into_iter()
         .map(|rf| {
             let key = s(rf, "field_key");
-            let ty = s(rf, "field_type_key");
+            let ty = norm_type(&s(rf, "field_type_key"));
             let meta = all.iter().find(|f| f["field_key"].as_str() == Some(key.as_str()));
-            let options = meta
-                .map(|f| list(f, &["option"]))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|o| !o["disabled"].as_bool().unwrap_or(false))
-                .map(|o| Opt { id: s(o, "option_id"), name: s(o, "option_name") })
-                .filter(|o| !o.id.is_empty())
-                .collect();
             FormField {
                 auto: auto_note(&key, &ty),
                 default: decode_default(&rf["default_value"]),
                 field_name: s(rf, "field_name"),
-                field_type: if ty.is_empty() { meta.map(|f| s(f, "field_type")).unwrap_or_default() } else { ty },
+                field_type: if ty.is_empty() { meta.map(|f| norm_type(&s(f, "field_type"))).unwrap_or_default() } else { ty },
+                options: options_of(meta),
+                related: related_of(meta, pk),
                 field_key: key,
-                options,
             }
         })
         .filter(|f| !f.field_key.is_empty())
+        .collect();
+    let optional = all
+        .iter()
+        .filter_map(|f| {
+            let key = s(f, "field_key");
+            let ty = norm_type(&s(f, "field_type"));
+            if key.is_empty() || !addable(&key, &ty) || form_fields.iter().any(|x| x.field_key == key) {
+                return None;
+            }
+            let related = related_of(Some(f), pk);
+            if crate::templates::is_related_field(&ty) && related.is_empty() {
+                return None;
+            }
+            Some(FormField { field_name: s(f, "field_name"), options: options_of(Some(f)), default: None, auto: None, related, field_type: ty, field_key: key })
+        })
         .collect();
     let roles: Vec<Role> = list(roles, &["list"])
         .into_iter()
@@ -237,7 +290,37 @@ pub fn build_form(required: &Value, fields: &Value, roles: &Value) -> MeegleForm
         .iter()
         .find_map(|h| roles.iter().find(|r| r.role_name.contains(h)))
         .map(|r| r.role_id.clone());
-    MeegleForm { fields: form_fields, roles, suggested_role }
+    MeegleForm { fields: form_fields, optional, roles, suggested_role }
+}
+
+/// 名称里的数字依次比（2.4.10 > 2.4.9），数字一样按 id。
+fn version_key(o: &Opt) -> (Vec<u64>, u64) {
+    let nums = o.name.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).filter_map(|x| x.parse().ok()).collect();
+    (nums, o.id.parse().unwrap_or(0))
+}
+
+/// MQL 查出来的关联工作项 → 选项（id = 工作项 id），按版本号从新到旧。
+pub fn parse_related(v: &Value) -> Vec<Opt> {
+    let mut out: Vec<Opt> = Vec::new();
+    if let Some(groups) = v["data"].as_object() {
+        for rows in groups.values() {
+            for row in rows.as_array().into_iter().flatten() {
+                let (mut id, mut name) = (String::new(), String::new());
+                for f in row["moql_field_list"].as_array().into_iter().flatten() {
+                    match f["key"].as_str() {
+                        Some("work_item_id") => id = f["value"]["long_value"].as_i64().map(|x| x.to_string()).or_else(|| f["value"]["long_value"].as_str().map(String::from)).unwrap_or_default(),
+                        Some("name") => name = f["value"]["string_value"].as_str().unwrap_or_default().to_string(),
+                        _ => {}
+                    }
+                }
+                if !id.is_empty() && !name.is_empty() && !out.iter().any(|o| o.id == id) {
+                    out.push(Opt { id, name });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| version_key(b).cmp(&version_key(a)));
+    out
 }
 
 pub fn parse_users(v: &Value) -> Vec<MeegleUserHit> {
@@ -306,7 +389,21 @@ pub async fn meegle_form(project_key: String, work_item_type: String) -> Result<
         let required = with("meta-create-fields", &[])?;
         let fields = with("meta-fields", &["--auto-paginate"])?;
         let roles = with("meta-roles", &[])?;
-        Ok(build_form(&required, &fields, &roles))
+        Ok(build_form(&required, &fields, &roles, &project_key))
+    })
+    .await
+}
+
+/// 关联工作项字段当前能选的工作项（如版本列表），按版本号从新到旧；每次建单脚本也会现查，这里只给界面选。
+#[tauri::command]
+pub async fn meegle_related(project_key: String, work_item_type: String) -> Result<Vec<Opt>, String> {
+    crate::commands::blocking(move || {
+        let ok = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !ok(&project_key) || !ok(&work_item_type) {
+            return Err("关联工作项的空间或类型不对".into());
+        }
+        let mql = format!("SELECT `工作项id`, `名称` FROM `{project_key}`.`{work_item_type}` LIMIT 200");
+        Ok(parse_related(&run_json(&["workitem", "query", "--project-key", &project_key, "--mql", &mql])?))
     })
     .await
 }
@@ -417,10 +514,17 @@ mod tests {
         ]});
         let fields = json!({"list": [
             {"field_key": "priority", "option": [{"option_id": "0", "option_name": "P0"}, {"option_id": "drr8b74tf", "option_name": "P3"}]},
-            {"field_key": "bug_classification", "option": [{"option_id": "c1", "option_name": "客户端"}, {"option_id": "x", "option_name": "停用", "disabled": true}]}
+            {"field_key": "bug_classification", "option": [{"option_id": "c1", "option_name": "客户端"}, {"option_id": "x", "option_name": "停用", "disabled": true}]},
+            {"field_key": "severity", "field_name": "严重程度", "field_type": "select", "option": [{"option_id": "s1", "option_name": "致命"}]},
+            {"field_key": "tags", "field_name": "标签", "field_type": "multi-select"},
+            {"field_key": "watchers", "field_name": "关注人", "field_type": "multi-user"},
+            {"field_key": "work_item_type_key", "field_name": "工作项类型", "field_type": "select"},
+            {"field_key": "discovery_version", "field_name": "发现版本", "field_type": "workitem_related_multi_select",
+             "related_work_item_info": [{"work_item_type": "version"}]},
+            {"field_key": "broken", "field_name": "没关联", "field_type": "workitem_related_select"}
         ]});
         let roles = json!({"list": [{"role_id": "reporter", "role_name": "报告人"}, {"role_id": "r5", "role_name": "缺陷开发解决人员"}]});
-        let f = build_form(&required, &fields, &roles);
+        let f = build_form(&required, &fields, &roles, "pk1");
         let by = |k: &str| f.fields.iter().find(|x| x.field_key == k).unwrap();
         assert_eq!(by("name").auto.as_deref(), Some("自动填：bug 标题"));
         assert!(by("issue_reporter").auto.is_some());
@@ -430,5 +534,20 @@ mod tests {
         assert_eq!(by("bug_classification").options, vec![Opt { id: "c1".into(), name: "客户端".into() }]);
         assert_eq!(f.suggested_role.as_deref(), Some("r5"));
         assert_eq!(f.roles.len(), 2);
+        // 非必填、能配置的字段：类型统一成下划线；人员、系统字段、没关联目标的关联字段不列
+        let opt: Vec<_> = f.optional.iter().map(|x| (x.field_key.as_str(), x.field_type.as_str())).collect();
+        assert_eq!(opt, [("severity", "select"), ("tags", "multi_select"), ("discovery_version", "workitem_related_multi_select")]);
+        assert_eq!(f.optional[2].related, vec![RelRef { project_key: "pk1".into(), work_item_type: "version".into() }]);
+    }
+
+    #[test]
+    fn related_items_sorted_newest_first() {
+        let row = |id: i64, name: &str| json!({"moql_field_list": [
+            {"key": "work_item_id", "value": {"long_value": id}},
+            {"key": "name", "value": {"string_value": name}}
+        ]});
+        let v = json!({"data": {"1": [row(1, "2.4.9"), row(2, "2.4.10"), row(3, "v2.3")], "2": [row(2, "2.4.10")]}});
+        let names: Vec<_> = parse_related(&v).into_iter().map(|o| o.name).collect();
+        assert_eq!(names, ["2.4.10", "2.4.9", "v2.3"]);
     }
 }
