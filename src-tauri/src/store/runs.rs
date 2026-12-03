@@ -483,6 +483,14 @@ impl RunStore {
         }
     }
 
+    /// 正在排队 / 运行的任务数（自动更新等它们跑完再重启）。
+    pub fn count_active(&self) -> Result<u64, String> {
+        let conn = self.lock()?;
+        conn.query_row("SELECT COUNT(*) FROM runs WHERE status IN ('running', 'queued')", [], |r| r.get::<_, i64>(0))
+            .map(|n| n as u64)
+            .map_err(db_err)
+    }
+
     /// 客户端启动时调用：上次退出时还在排队 / 运行的记录一律标为失败，返回改动条数。
     pub fn fail_unfinished(&self, error: &str) -> Result<usize, String> {
         let now = SystemTime::now()
@@ -702,7 +710,9 @@ mod tests {
         done.finished_at = Some(400);
         store.insert_run(&done).unwrap();
 
+        assert_eq!(store.count_active().unwrap(), 2, "排队和运行中的都算");
         assert_eq!(store.fail_unfinished("客户端退出，运行中断").unwrap(), 2);
+        assert_eq!(store.count_active().unwrap(), 0);
         for id in ["q", "r"] {
             let (r, _) = store.get_run(id).unwrap().unwrap();
             assert_eq!(r.status, RunStatus::Failed, "{id}");

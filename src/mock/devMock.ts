@@ -893,6 +893,8 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       return delay({ current: "0.1.0", available: "0.2.0", notes: "数据源独立、代码审查改用 ocr", checked_at: Date.now(), error: null }, 300);
     case "install_update":
       return delay(undefined, 1500);
+    case "install_update_now":
+      return delay(undefined, 0);
     case "get_appearance":
       return delay(appearance, 0);
     case "set_appearance":

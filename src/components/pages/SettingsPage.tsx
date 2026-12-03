@@ -107,7 +107,7 @@ function RuntimeSettingsCard() {
 
 /** 版本与更新：自动每 30 分钟检查一次 GitHub Release，也可手动检查；有新版本时可直接更新。 */
 function UpdateRow({ version }: { version: string | null }) {
-  const { status, busy, error, check, install } = useUpdate();
+  const { status, busy, error, waiting, check, install, installNow } = useUpdate();
   const checked = status?.checked_at ? new Date(status.checked_at).toLocaleString() : null;
   const desc = (
     <>
@@ -121,7 +121,10 @@ function UpdateRow({ version }: { version: string | null }) {
       ) : null}
       <br />
       <span style={{ color: error || status?.error ? "var(--danger-fg)" : "var(--dim)" }}>
-        {error ?? status?.error ?? (checked ? `上次检查 ${checked}，每 30 分钟自动检查` : "每 30 分钟自动检查一次")}
+        {error ??
+          (waiting ? `新版本已下载，还有 ${waiting} 个任务在跑，全部完成后自动安装并重启` : null) ??
+          status?.error ??
+          (checked ? `上次检查 ${checked}，每 30 分钟自动检查` : "每 30 分钟自动检查一次")}
       </span>
     </>
   );
@@ -132,11 +135,17 @@ function UpdateRow({ version }: { version: string | null }) {
           <RefreshCw />
           {busy === "check" ? "检查中…" : "检查更新"}
         </button>
-        {status?.available && (
-          <button type="button" className="btn btn-pri tr" disabled={busy !== null} onClick={() => void install()}>
-            <Download />
-            {busy === "install" ? "正在下载安装…" : "立即更新"}
+        {waiting ? (
+          <button type="button" className="btn tr" title="不等任务跑完，马上安装并重启（正在跑的任务会中断）" onClick={installNow}>
+            立即重启
           </button>
+        ) : (
+          status?.available && (
+            <button type="button" className="btn btn-pri tr" disabled={busy !== null} onClick={() => void install()}>
+              <Download />
+              {busy === "install" ? "正在下载安装…" : "立即更新"}
+            </button>
+          )
         )}
       </div>
     </SettingRow>

@@ -1,5 +1,7 @@
 //! 自动更新：启动后检查一次，之后每 30 分钟检查一次 GitHub Release 上的 `latest.json`（tauri-plugin-updater，更新包有签名校验）。
-//! 发现新版本只通知界面（事件 `update-available`），由用户点「立即更新」才下载安装并重启，不会在机器人运行中途自动重启。
+//! 发现新版本只通知界面（事件 `update-available`），由用户点「立即更新」才下载。
+//! 下载完如果还有任务在排队 / 运行，先不装，推 `update-waiting` 告诉界面在等几个任务，等全部跑完再安装并重启；
+//! 用户也可以点「立即重启」（`install_update_now`）不等了。
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -14,6 +16,10 @@ const FIRST_CHECK_DELAY: Duration = Duration::from_secs(20);
 pub const EVENT: &str = "update-available";
 /// 下载进度：`{downloaded, total}`（字节；total 可能为 null）。
 pub const PROGRESS_EVENT: &str = "update-progress";
+/// 已下载、在等任务跑完：`{active}`（还在排队 / 运行的任务数）。
+pub const WAITING_EVENT: &str = "update-waiting";
+/// 等任务时多久看一次。
+const WAIT_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct UpdateStatus {
@@ -28,7 +34,34 @@ pub struct UpdateStatus {
 }
 
 #[derive(Default)]
-pub struct UpdateState(pub Mutex<UpdateStatus>);
+pub struct UpdateState(pub Mutex<UpdateStatus>, pub std::sync::atomic::AtomicBool);
+
+impl UpdateState {
+    /// 用户点了「立即重启」：不再等任务。
+    fn forced(&self) -> bool {
+        self.1.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// 还在排队 / 运行的任务数；拿不到运行记录库时按 0 算（不能因此永远不更新）。
+fn active_runs<R: Runtime>(app: &AppHandle<R>) -> u64 {
+    app.try_state::<crate::commands::AppState>().and_then(|s| s.store.count_active().ok()).unwrap_or(0)
+}
+
+/// 下载完后等：没有任务、或用户要求立即重启时返回。每次看到还有任务就把数量推给界面。
+pub async fn wait_until_idle(mut active: impl FnMut() -> u64, forced: impl Fn() -> bool, mut notify: impl FnMut(u64), poll: Duration) {
+    loop {
+        if forced() {
+            return;
+        }
+        let n = active();
+        if n == 0 {
+            return;
+        }
+        notify(n);
+        tokio::time::sleep(poll).await;
+    }
+}
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -86,7 +119,7 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateStatus, String> {
     Ok(check_once(&app).await)
 }
 
-/// 下载并安装新版本，完成后重启客户端。Windows 上安装程序会先结束本进程。
+/// 下载新版本；有任务在跑就等它们全部结束，再安装并重启客户端。Windows 上安装程序会先结束本进程。
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
     let update = app
@@ -100,8 +133,9 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     let mut downloaded: u64 = 0;
     let mut last_pct: i64 = -1;
     let progress_app = app.clone();
-    update
-        .download_and_install(
+    app.state::<UpdateState>().1.store(false, std::sync::atomic::Ordering::SeqCst);
+    let bytes = update
+        .download(
             move |chunk, total| {
                 downloaded += chunk as u64;
                 let pct = total.filter(|t| *t > 0).map(|t| (downloaded * 100 / t) as i64).unwrap_or(-1);
@@ -113,8 +147,26 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
             || {},
         )
         .await
-        .map_err(|e| format!("下载或安装更新失败：{e}"))?;
+        .map_err(|e| format!("下载更新失败：{e}"))?;
+    let (a, f, n) = (app.clone(), app.clone(), app.clone());
+    wait_until_idle(
+        move || active_runs(&a),
+        move || f.state::<UpdateState>().forced(),
+        move |active| {
+            let _ = n.emit(WAITING_EVENT, serde_json::json!({ "active": active }));
+        },
+        WAIT_POLL,
+    )
+    .await;
+    let _ = app.emit(WAITING_EVENT, serde_json::json!({ "active": 0 }));
+    update.install(bytes).map_err(|e| format!("安装更新失败：{e}"))?;
     app.restart();
+}
+
+/// 已下载、在等任务时用户点「立即重启」：不等了，马上安装（正在跑的任务会中断）。
+#[tauri::command]
+pub fn install_update_now(app: AppHandle) {
+    app.state::<UpdateState>().1.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -124,5 +176,30 @@ mod tests {
     #[test]
     fn interval_is_30_minutes() {
         assert_eq!(CHECK_INTERVAL, Duration::from_secs(1800));
+    }
+
+    #[tokio::test]
+    async fn waits_until_runs_finish() {
+        // 先有 2 个、再 1 个、然后没有：推两次数量后返回
+        let left = std::cell::RefCell::new(vec![0u64, 1, 2]);
+        let seen = std::cell::RefCell::new(vec![]);
+        wait_until_idle(|| left.borrow_mut().pop().unwrap_or(0), || false, |n| seen.borrow_mut().push(n), Duration::from_millis(1)).await;
+        assert_eq!(*seen.borrow(), [2, 1]);
+    }
+
+    #[tokio::test]
+    async fn force_skips_waiting() {
+        let calls = std::cell::Cell::new(0);
+        wait_until_idle(
+            || {
+                calls.set(calls.get() + 1);
+                3
+            },
+            || true,
+            |_| {},
+            Duration::from_millis(1),
+        )
+        .await;
+        assert_eq!(calls.get(), 0, "立即重启时不查任务");
     }
 }

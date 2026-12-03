@@ -139,7 +139,7 @@ pub fn run() {
             meegle::meegle_status, meegle::meegle_spaces, meegle::meegle_types, meegle::meegle_form, meegle::meegle_related, meegle::meegle_users, meegle::lark_tasklists, meegle::lark_users,
             feishu::registration::feishu_create_app,
             feishu::registration::feishu_cancel_create_app,
-            updater::update_status, updater::check_update, updater::install_update,
+            updater::update_status, updater::check_update, updater::install_update, updater::install_update_now,
             commands_stats::stats_overview, commands_catalog_view::catalog_files, commands_catalog_view::catalog_read_file,
         ])
         .setup(|app| {

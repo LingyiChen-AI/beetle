@@ -643,7 +643,13 @@ export interface UpdateStatus {
 export const updateStatus = () => invoke<UpdateStatus>("update_status");
 export const checkUpdate = () => invoke<UpdateStatus>("check_update");
 /** 下载安装新版本，成功后客户端自动重启（这个调用一般不会返回）。 */
+/** 下载新版本；有任务在跑会等它们结束再安装重启（期间推 update-waiting）。 */
 export const installUpdate = () => invoke<void>("install_update");
+/** 已下载、在等任务时：不等了，马上安装重启（正在跑的任务会中断）。 */
+export const installUpdateNow = () => invoke<void>("install_update_now");
+/** 已下载、在等任务跑完：active = 还在排队 / 运行的任务数（0 = 开始安装）。 */
+export const onUpdateWaiting = (cb: (p: { active: number }) => void): Promise<UnlistenFn> =>
+  listen<{ active: number }>("update-waiting", (e) => cb(e.payload));
 export const onUpdateAvailable = (cb: (s: UpdateStatus) => void): Promise<UnlistenFn> =>
   listen<UpdateStatus>("update-available", (e) => cb(e.payload));
 /** 下载进度（字节）；total 未知时为 null。 */
