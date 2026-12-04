@@ -317,6 +317,7 @@ fn runtime_value(cfg: &AppConfig, group: &Group, trigger: &TriggerInfo) -> Value
         "owner_open_id": cfg.owner_open_id,
         "code_root": fwd(&cfg.code_cache_dir()),
         "review_state_dir": fwd(&crate::review_card::state_root()),
+        "meegle_index_dir": fwd(&meegle_index_dir()),
         "projects": projects,
         "preferred_projects": preferred,
         "all_projects": group.all_projects,
@@ -440,6 +441,11 @@ pub fn prepare(
     )?;
     Ok(PreparedWorkspace { dir, runtime_json })
 }
+/// 飞书项目未关闭工单清单的目录（建单脚本 bp_meegle.py 的 `Ledger` 用来查重，一个空间 + 类型一份）。
+pub fn meegle_index_dir() -> PathBuf {
+    paths::data_dir().join("meegle-index")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,6 +708,7 @@ mod tests {
         assert_eq!(rt["code_root"], paths::code_cache_dir().to_string_lossy().replace('\\', "/"));
         assert!(rt.get("requests_dir").is_none() && rt.get("sql_window").is_none(), "sql-window 相关字段已移除");
         assert_eq!(rt["review_state_dir"], paths::data_dir().join("pr-reviews").to_string_lossy().replace('\\', "/"));
+        assert_eq!(rt["meegle_index_dir"], paths::data_dir().join("meegle-index").to_string_lossy().replace('\\', "/"));
         let projects = rt["projects"].as_object().unwrap();
         assert_eq!(projects.keys().collect::<Vec<_>>(), ["demo"]);
         assert_eq!(projects["demo"]["repo"], "git@gitee.com:a/demo.git");

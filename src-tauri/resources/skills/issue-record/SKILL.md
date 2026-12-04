@@ -1,6 +1,6 @@
 ---
 name: issue-record
-description: 把一条 bug 分析建成项目仓库（Gitee / GitHub）的 issue、飞书项目工单或飞书任务；同标题的 open issue / 同名工单已存在就追加评论。找到问题、且本项目记录方式勾选了「建 issue」「建飞书项目工单」或「建飞书任务」时才用。
+description: 把一条 bug 分析建成项目仓库（Gitee / GitHub）的 issue、飞书项目工单或飞书任务；同标题的 open issue 已存在、或判断是未关闭的老工单时就追加评论。找到问题、且本项目记录方式勾选了「建 issue」「建飞书项目工单」或「建飞书任务」时才用。
 ---
 
 # 建 issue
@@ -41,11 +41,23 @@ description: 把一条 bug 分析建成项目仓库（Gitee / GitHub）的 issue
 
 ## 建飞书项目工单
 
-本项目记录方式勾了「建飞书项目工单」（运行时配置 `projects.<项目名>.record.meegle` 为 true）时，用同一份报告执行：
+本项目记录方式勾了「建飞书项目工单」（运行时配置 `projects.<项目名>.record.meegle` 为 true）时，**先查老单子**：
 
 ```
-{{PYTHON}} {{SKILL_DIR}}/scripts/create_work_item.py --project <项目名> --file reports/<文件名>.md
+{{PYTHON}} {{SKILL_DIR}}/scripts/create_work_item.py --project <项目名> --candidates
 ```
+
+它列出本空间未关闭的缺陷（工单号、标题、本机记过的根因位置和最近出现时间）。清单存在本机，几个小时才联网刷新一次，不会拖慢回答。
+对照这次的根因位置（文件:行号）和现象判断是不是其中某一条：措辞不同但根因相同算同一个；只是同一个模块、根因不同不算；拿不准就当新问题。
+然后用同一份报告执行（是同一个 bug 时加 `--same-as <工单号>`）：
+
+```
+{{PYTHON}} {{SKILL_DIR}}/scripts/create_work_item.py --project <项目名> --file reports/<文件名>.md [--same-as <工单号>]
+```
+
+- 带了 `--same-as`：老单子没关闭就在上面追加评论（报告正文 + 再次复现时间），输出「已在飞书项目工单 <链接> 追加评论」，群里回复给这个老单子的链接；
+  老单子已关闭就新建一张、描述里注明「复发：原单 …」，输出里有「[注意] 原单 … 已关闭，重新建了一张」，照实写进【记录】。
+- 没带 `--same-as` 时，清单里有同名的未关闭工单也会改成追加评论。
 
 - **单独跑这条命令，输出不要截取**：不要和写文档等其它命令拼在一起，也不要接 `| tail` / `| head`。脚本成功时输出「已创建 / 已追加评论 + 链接」，失败时输出一行「[失败] 原因（logid …）」；
   失败就把这行原样写进【记录】，不要只写「结果没能确认」。

@@ -285,6 +285,7 @@ pub fn runtime_value(cfg: &AppConfig) -> Value {
         "owner_open_id": cfg.owner_open_id,
         "code_root": fwd(&standalone_code_root()),
         "review_state_dir": fwd(&crate::review_card::state_root()),
+        "meegle_index_dir": fwd(&workspace::meegle_index_dir()),
         "projects": projects,
         "dbs": workspace::runtime_dbs(cfg, cfg.dbs.keys()),
     })
@@ -544,6 +545,7 @@ mod tests {
         }
         let r = rt(&dst);
         assert_eq!(r["review_state_dir"], fwd(&crate::review_card::state_root()));
+        assert_eq!(r["meegle_index_dir"], fwd(&workspace::meegle_index_dir()));
         assert_eq!(r["projects"]["demo"]["repo"], "git@gitee.com:a/demo.git");
     }
 

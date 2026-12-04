@@ -9,18 +9,23 @@
   按机器人传的名称换成 id；没传或对不上就填最新的（按名称里的版本号），在输出和工单描述里注明请人工核对。
 - 处理人：机器人按项目的分派规则从候选处理人里选，用 `--assignee 姓名` 传进来；没传、或不在候选名单里，派给默认处理人
   （不在名单时输出里注明「已改派给默认处理人」）。
-- 去重：同空间同类型里已有同名工单就追加评论（正文 + 「再次复现」时间），否则新建。
+- 去重（见 `Ledger`）：本机存未关闭工单清单（只含本项目业务线 / 缺陷类型范围内的单，范围相同的项目共用一份）（运行时配置 `meegle_index_dir`），超过 4 小时才联网刷新一次。
+  机器人建单前用 `--candidates` 看清单，判断是同一个 bug 就带 `--same-as <工单号>`；没带时按清单里的同名工单兜底。
+  命中的老单子只现查这一张的状态：没关闭就追加评论（正文 + 「再次复现」时间），已关闭就新建一张并在描述里注明原单。
 - Windows 上 `meegle` 是 npm 的 .cmd 壳，中文和 JSON 参数经它转发不可靠，直接 `node <包>/bin/meegle.js` 调用。
 
 退出码：0 成功；2 参数 / 配置 / 报告格式不对；3 没装或没登录飞书项目 CLI；4 接口或网络失败。
 """
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -31,6 +36,10 @@ TIMEOUT = 60
 DEFAULT_HOST = "project.feishu.cn"
 USER_TYPES = ("user", "multi_user")
 RELATED_LIMIT = 200
+PAGE_SIZE = 50  # MQL 每页最多 50 条（LIMIT 只能截断，不能超过 50），多的要带 session_id 翻页
+OPEN_LIMIT = 500  # 刷新清单时最多拉多少张未完成的单
+SYNC_SECONDS = 4 * 3600  # 清单超过这么久才联网刷新
+CANDIDATE_LIMIT = 80  # --candidates 最多列多少条
 
 
 class MeegleError(IssueError):
@@ -137,25 +146,61 @@ class Client:
         d = self.run(["workitem", "meta-roles", "--project-key", pk, "--work-item-type", wt])
         return [r.get("role_id") for r in _items(d, "list") if r.get("role_id")]
 
-    def find_same_name(self, pk, wt, title):
-        """同名工单的 id；标题里有引号 / 反斜杠时不查（MQL 转义规则不明，宁可新建）。"""
-        if any(c in title for c in "'`\\"):
+    def _query_rows(self, pk, mql, max_rows=PAGE_SIZE):
+        """跑 MQL，按需翻页，最多取 max_rows 行（moql_field_list 行）。
+        第一页返回 session_id 和总数 list[0].count；后面的页只传 session_id + group_pagination_list，不再传 mql。"""
+        d = self.run(["workitem", "query", "--project-key", pk, "--mql", mql])
+
+        def rows_of(x):
+            return [r for rs in (x.get("data") or {}).values() for r in rs or []]
+
+        rows = rows_of(d)
+        head = ((d.get("list") or [{}])[0]) or {}
+        total = int(head.get("count") or 0)
+        gid = str((((head.get("group_infos") or [{}])[0]) or {}).get("group_id") or "1")
+        sid, page = d.get("session_id"), 2
+        while sid and len(rows) < min(total, max_rows):
+            params = {"project_key": pk, "session_id": sid,
+                      "group_pagination_list": [{"group_id": gid, "page_num": page, "page_size": PAGE_SIZE}]}
+            more = rows_of(self.run(["workitem", "query", "--params", json.dumps(params, ensure_ascii=False)]))
+            if not more:
+                break
+            rows.extend(more)
+            page += 1
+        return rows[:max_rows]
+
+    def _query_items(self, pk, mql, max_rows=PAGE_SIZE):
+        out = []
+        for row in self._query_rows(pk, mql, max_rows):
+            item = {"closed": False}
+            for f in row.get("moql_field_list") or []:
+                v = f.get("value") or {}
+                if f.get("key") == "work_item_id" and v.get("long_value"):
+                    item["id"] = str(v["long_value"])
+                elif f.get("key") == "name":
+                    item["name"] = v.get("string_value") or ""
+                elif f.get("key") == "archiving_status" and v.get("bool_value"):
+                    item["closed"] = True
+                elif f.get("key") == "work_item_status" and any(_closed(x) for x in v.get("key_label_value_list") or []):
+                    item["closed"] = True
+            if item.get("id"):
+                out.append(item)
+        return out
+
+    def open_items(self, pk, wt, conds=()):
+        """空间里没完成的工单：[{"id", "name"}]，新的在前。按「是否完成」过滤（各空间的状态名不一样，不按状态名查），
+        conds 是项目范围的附加条件（见 `ledger_scope`）。"""
+        where = " AND ".join(["`是否完成` = false", *conds])
+        items = self._query_items(pk, f"SELECT `工作项id`, `名称`, `状态`, `是否完成` FROM `{pk}`.`{wt}` WHERE {where}", OPEN_LIMIT)
+        items = [{"id": i["id"], "name": i.get("name") or ""} for i in items if not i["closed"]]
+        return sorted(items, key=lambda i: int(i["id"]), reverse=True)
+
+    def status(self, pk, wt, wid):
+        """单张工单的 {"id", "name", "closed"}；查不到返回 None。"""
+        if not str(wid).isdigit():
             return None
-        mql = f"SELECT `工作项id`, `名称` FROM `{pk}`.`{wt}` WHERE `名称` = '{title}' LIMIT 5"
-        try:
-            d = self.run(["workitem", "query", "--project-key", pk, "--mql", mql])
-        except MeegleError as e:
-            if e.code == EXIT_NO_AUTH:
-                raise
-            return None  # 查不了就当没有，直接建
-        for rows in (d.get("data") or {}).values():
-            for row in rows or []:
-                for f in row.get("moql_field_list") or []:
-                    if f.get("key") == "work_item_id":
-                        v = (f.get("value") or {}).get("long_value")
-                        if v:
-                            return str(v)
-        return None
+        items = self._query_items(pk, f"SELECT `工作项id`, `名称`, `状态`, `是否完成` FROM `{pk}`.`{wt}` WHERE `工作项id` = {wid}")
+        return items[0] if items else None
 
     def related_candidates(self, pk, wt, field_key):
         """关联工作项字段（如「工单发现版本」）当前能选的工作项：[{"id": 工作项 id, "name": 名称}]。
@@ -169,25 +214,22 @@ class Client:
                 continue
             # 带上状态：已结束 / 已关闭的版本飞书界面里选不到，这里也排除（见 _closed）；没有状态字段的类型退回只查名称
             try:
-                q = self.run(["workitem", "query", "--project-key", rpk, "--mql",
-                              f"SELECT `工作项id`, `名称`, `状态` FROM `{rpk}`.`{rwt}` LIMIT {RELATED_LIMIT}"])
+                rows = self._query_rows(rpk, f"SELECT `工作项id`, `名称`, `状态` FROM `{rpk}`.`{rwt}`", RELATED_LIMIT)
             except MeegleError:
-                q = self.run(["workitem", "query", "--project-key", rpk, "--mql",
-                              f"SELECT `工作项id`, `名称` FROM `{rpk}`.`{rwt}` LIMIT {RELATED_LIMIT}"])
+                rows = self._query_rows(rpk, f"SELECT `工作项id`, `名称` FROM `{rpk}`.`{rwt}`", RELATED_LIMIT)
             items = []
-            for rows in (q.get("data") or {}).values():
-                for row in rows or []:
-                    item = {}
-                    for f in row.get("moql_field_list") or []:
-                        v = f.get("value") or {}
-                        if f.get("key") == "work_item_id" and v.get("long_value"):
-                            item["id"] = int(v["long_value"])
-                        elif f.get("key") == "name" and v.get("string_value"):
-                            item["name"] = v["string_value"]
-                        elif f.get("key") == "work_item_status":
-                            item["closed"] = any(_closed(x) for x in v.get("key_label_value_list") or [])
-                    if item.get("id") and item.get("name"):
-                        items.append(item)
+            for row in rows:
+                item = {}
+                for f in row.get("moql_field_list") or []:
+                    v = f.get("value") or {}
+                    if f.get("key") == "work_item_id" and v.get("long_value"):
+                        item["id"] = int(v["long_value"])
+                    elif f.get("key") == "name" and v.get("string_value"):
+                        item["name"] = v["string_value"]
+                    elif f.get("key") == "work_item_status":
+                        item["closed"] = any(_closed(x) for x in v.get("key_label_value_list") or [])
+                if item.get("id") and item.get("name"):
+                    items.append(item)
             open_items = [i for i in items if not i.get("closed")]
             out.extend({"id": i["id"], "name": i["name"]} for i in (open_items or items))
         return out
@@ -205,12 +247,237 @@ class Client:
 
 
 _CLOSED_KEYS = {"finished", "closed", "done", "terminated", "archived"}
-_CLOSED_LABELS = {"已结束", "已关闭", "已完成", "已终止", "已归档"}
+_CLOSED_LABELS = {"已结束", "已关闭", "关闭", "已完成", "已终止", "已归档"}
 
 
 def _closed(status):
-    """关联工作项（版本）的状态是否已结束：飞书界面下拉里不列这些，建单也不该选。"""
+    """工作项状态是否已结束 / 关闭：版本下拉里不列这些，缺陷关了也不再往上追加评论。"""
     return str(status.get("key") or "").strip().lower() in _CLOSED_KEYS or str(status.get("label") or "").strip() in _CLOSED_LABELS
+
+
+_WHERE = re.compile(r"[\w./\\-]+\.[A-Za-z]{1,8}:\d+")
+
+
+def code_locations(body, limit=3):
+    """报告里出现的「文件:行号」，去重保序，最多 limit 个：清单里给 AI 对照根因用。"""
+    out = []
+    for m in _WHERE.findall(body or ""):
+        m = m.replace("\\", "/")
+        if m not in out:
+            out.append(m)
+        if len(out) >= limit:
+            break
+    return out
+
+
+_SCOPE_KEYS = {"business": "业务线", "template": "缺陷类型"}
+
+
+def ledger_scope(cfg):
+    """项目的查重范围：同一个空间常有好几个项目（VOC / FreeClaw / 质检……），只看和本项目相关的单。
+    用项目配置里能区分项目的字段：固定的「业务线」「缺陷类型」取等于，AI 判断的「业务线」取它的可选项。
+    返回 (MQL 条件列表, 给人看的说明)。别的字段（优先级、涉及端……）会被人改，不拿来过滤。"""
+    conds, desc = [], []
+    for f in cfg.get("fields") or []:
+        key, val = f.get("field_key"), f.get("value")
+        if key in _SCOPE_KEYS and val not in (None, "") and re.fullmatch(r"[\w-]+", str(val)):
+            name = f.get("field_name") or _SCOPE_KEYS[key]
+            conds.append(f"`{name}` = '<id:{val}>'")
+            desc.append(f"{name}={f.get('label') or val}")
+    for f in cfg.get("ai_fields") or []:
+        opts = [o for o in f.get("options") or [] if re.fullmatch(r"[\w-]+", str(o.get("id") or ""))]
+        if f.get("field_key") == "business" and opts and not any(c.startswith("`" + (f.get("field_name") or "业务线") + "`") for c in conds):
+            name = f.get("field_name") or "业务线"
+            conds.append(f"`{name}` in (" + ", ".join(f"'<id:{o['id']}>'" for o in opts) + ")")
+            desc.append(f"{name}={'/'.join(o['name'] for o in opts)}")
+    return conds, "、".join(desc)
+
+
+def _safe_name(project):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", project or "") or "_"
+
+
+@contextmanager
+def _file_lock(path, wait=15.0):
+    """<path>.lock 独占锁；超过 60 秒没释放的当成崩溃残留删掉。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_suffix(".lock")
+    deadline = time.time() + wait
+    while True:
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > 60:  # 上一个进程崩了留下的锁
+                    lock.unlink()
+                    continue
+            except OSError:
+                pass
+            if time.time() > deadline:
+                raise MeegleError(f"工单清单被占用超过 {int(wait)} 秒：{lock}", EXIT_API)
+            time.sleep(0.2)
+    try:
+        yield
+    finally:
+        os.close(fd)
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
+PROJECT_MAP = "projects.json"  # 项目名 → 清单文件名，客户端「查重清单」按它找文件
+
+
+class Ledger:
+    """本机的未关闭工单清单。查重范围相同（同空间、同类型、同样的缺陷类型 / 业务线条件，见 `ledger_scope`）的项目共用一份：
+    <dir>/<空间>__<类型>__<范围哈希>.json，比如同一个产品拆成几个仓库登记的项目自然共用，
+    在哪个仓库建的单、记下的根因位置，其它仓库查重时都看得到。<dir>/projects.json 记「项目名 → 清单文件」。
+    {"projects": [共用的项目], "project_key", "work_item_type", "scope": 范围说明, "conds": MQL 条件, "synced_at": 时间戳,
+     "items": [{"id", "name", "where": [文件:行号], "project": 建单的项目, "seen": "YYYY-MM-DD HH:MM"}]}，新的在前。
+    同步只拉范围内的未完成单；超过 SYNC_SECONDS 才联网刷新，本机记的位置等信息按 id 保留。
+    读改写加文件锁，几个机器人同时建单不会互相覆盖。"""
+
+    def __init__(self, root, project, cfg):
+        self.root = Path(root)
+        self.project = project
+        self.pk, self.wt = cfg["project_key"], cfg.get("work_item_type") or "issue"
+        self.conds, self.scope = ledger_scope(cfg)
+        key = hashlib.sha1(json.dumps([self.pk, self.wt, self.conds], ensure_ascii=False).encode("utf-8")).hexdigest()[:10]
+        self.path = self.root / f"{_safe_name(self.pk)}__{_safe_name(self.wt)}__{key}.json"
+
+    def register(self):
+        """在 projects.json 里记下本项目用的是哪份清单（客户端按项目名找文件）。"""
+        m = self.root / PROJECT_MAP
+        with _file_lock(m):
+            try:
+                d = json.loads(m.read_text(encoding="utf-8"))
+                d = d if isinstance(d, dict) else {}
+            except (OSError, ValueError):
+                d = {}
+            if d.get(self.project) != self.path.name:
+                d[self.project] = self.path.name
+                tmp = m.with_suffix(".tmp")
+                tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+                os.replace(tmp, m)
+
+    @contextmanager
+    def _lock(self, wait=15.0):
+        with _file_lock(self.path, wait):
+            yield
+
+    def load(self):
+        try:
+            d = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and isinstance(d.get("items"), list):
+                return d
+        except (OSError, ValueError):
+            pass
+        return {"synced_at": 0, "items": []}
+
+    def _save(self, d):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        d = {**d, **self._head(), "projects": sorted({*(self.load().get("projects") or []), *(d.get("projects") or []), self.project})}
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def _head(self):
+        return {"project_key": self.pk, "work_item_type": self.wt, "scope": self.scope, "conds": self.conds}
+
+    def stale(self, now_ts=None):
+        d = self.load()
+        if (d.get("project_key"), d.get("work_item_type"), d.get("conds")) != (self.pk, self.wt, self.conds):
+            return True  # 换了空间 / 类型 / 范围，按新配置重拉
+        return (now_ts or time.time()) - float(d.get("synced_at") or 0) > SYNC_SECONDS
+
+    def sync(self, client, now_ts=None):
+        """联网拉本项目范围内未完成的单，覆盖清单（本机记过的 where / project / seen 按 id 带过来）。"""
+        remote = client.open_items(self.pk, self.wt, self.conds)
+        with self._lock():
+            old = {i["id"]: i for i in self.load()["items"]}
+            items = [{**old.get(r["id"], {}), "id": r["id"], "name": r["name"] or (old.get(r["id"]) or {}).get("name", "")} for r in remote]
+            d = {**self._head(), "synced_at": now_ts or time.time(), "items": items}
+            self._save(d)
+        return d
+
+    def refresh(self, client, notes=None):
+        """过期才刷新；刷新失败用旧清单，并记一条说明（登录失效照常抛出）。"""
+        if not self.stale():
+            return self.load()
+        try:
+            return self.sync(client)
+        except MeegleError as e:
+            if e.code == EXIT_NO_AUTH:
+                raise
+            if notes is not None:
+                notes.append(f"工单清单刷新失败，用的是本机旧清单：{e}")
+            return self.load()
+
+    def find_name(self, name):
+        return next((i for i in self.load()["items"] if i.get("name") == name), None)
+
+    def add(self, wid, name, where=(), project=None, seen=None):
+        with self._lock():
+            d = self.load()
+            items = [i for i in d["items"] if i.get("id") != str(wid)]
+            items.insert(0, {"id": str(wid), "name": name, "where": list(where), "project": project, "seen": seen})
+            d["items"] = items
+            self._save(d)
+
+    def touch(self, wid, where=(), seen=None):
+        with self._lock():
+            d = self.load()
+            for i in d["items"]:
+                if i.get("id") == str(wid):
+                    i["seen"] = seen
+                    i["where"] = list(dict.fromkeys([*(i.get("where") or []), *where]))[:5]
+            self._save(d)
+
+    def remove(self, wid):
+        with self._lock():
+            d = self.load()
+            d["items"] = [i for i in d["items"] if i.get("id") != str(wid)]
+            self._save(d)
+
+
+def ledger_root(rt):
+    """清单根目录：运行时配置的 meegle_index_dir（客户端写入），没有就用 ~/.beetle/meegle-index。"""
+    d = (rt or {}).get("meegle_index_dir")
+    return Path(d) if d else Path.home() / ".beetle" / "meegle-index"
+
+
+def describe_candidates(ledger, project=None, limit=CANDIDATE_LIMIT):
+    d = ledger.load()
+    items = d["items"]
+    if not items:
+        return f"本项目（{ledger.project}）没有未关闭的缺陷（按清单），这次直接新建，不用带 --same-as。"
+    when = datetime.fromtimestamp(float(d.get("synced_at") or 0)).strftime("%Y-%m-%d %H:%M") if d.get("synced_at") else "未同步"
+    shown = items[:limit]
+    scope = f"，范围 {ledger.scope}" if ledger.scope else ""
+    lines = [f"本项目（{ledger.project}）未关闭的缺陷共 {len(items)} 条（清单同步于 {when}{scope}）"
+             + (f"，列出最新的 {limit} 条" if len(items) > limit else "") + "："]
+    for i in shown:
+        extra = []
+        if i.get("where"):
+            extra.append("位置 " + "、".join(i["where"]))
+        if i.get("seen"):
+            extra.append("最近出现 " + i["seen"])
+        lines.append(f"#{i['id']} {i.get('name') or ''}" + (f"（{'；'.join(extra)}）" if extra else ""))
+    lines.append("判断这次的问题和上面某一条是不是同一个 bug（同一个根因位置，或同一个现象）：是就建单时加 --same-as <工单号>，"
+                 "不是或拿不准就不加（会新建）。")
+    return "\n".join(lines)
+
+
+def parse_same_as(raw):
+    """--same-as 接受 工单号、#工单号 或工单链接，取最后一段数字。"""
+    if not raw:
+        return None
+    m = re.findall(r"\d{4,}", raw)
+    if not m:
+        raise MeegleError(f"--same-as 要给工单号或工单链接：{raw}", EXIT_USAGE)
+    return m[-1]
 
 
 def parse_field_args(items):
@@ -437,9 +704,10 @@ def detail_url(host, cfg, wid):
     return f"https://{host}/{space}/{cfg.get('work_item_type') or 'issue'}/detail/{wid}"
 
 
-def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None, notes=None):
-    """同名工单存在 → 追加评论；否则新建。返回 ("created" | "commented", url)。
-    配了标题格式时先定字段值（关联工作项要现查），再按格式生成标题，查同名也按最终标题查。"""
+def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None, notes=None, ledger=None, same_as=None, project=None):
+    """老单子还开着 → 追加评论；否则新建。返回 ("created" | "commented", url)。
+    老单子：AI 指定的 `same_as`，没指定就找清单里同名的（配了标题格式时按最终标题找）；命中后只现查这一张的状态，
+    已关闭就新建一张，描述里注明「复发，原单 …」。新建的单写进清单。"""
     pk, wt = cfg["project_key"], cfg.get("work_item_type") or "issue"
     host = client.host()
     labels = {}
@@ -450,10 +718,30 @@ def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None
     if (cfg.get("title_format") or "").strip():
         related = resolve_related_fields(client, cfg, given or {}, rel_notes, labels)
         title = format_title(cfg, title, labels)
-    existing = client.find_same_name(pk, wt, title)
-    if existing:
-        client.comment(pk, existing, f"{body}\n\n---\n再次复现：{(now or datetime.now()):%Y-%m-%d %H:%M}")
-        return "commented", detail_url(host, cfg, existing)
+    stamp = f"{(now or datetime.now()):%Y-%m-%d %H:%M}"
+    where = code_locations(body)
+    target = same_as
+    if not target and ledger is not None:
+        ledger.refresh(client, notes)
+        hit = ledger.find_name(title)
+        target = hit["id"] if hit else None
+    if target:
+        st = client.status(pk, wt, target)
+        if st and not st["closed"]:
+            client.comment(pk, target, f"{body}\n\n---\n再次复现：{stamp}")
+            if ledger is not None:
+                try:
+                    ledger.touch(target, where, stamp)
+                except (MeegleError, OSError):
+                    pass
+            return "commented", detail_url(host, cfg, target)
+        if ledger is not None:
+            ledger.remove(target)
+        if st:
+            notes.append(f"原单 {detail_url(host, cfg, target)} 已关闭，重新建了一张")
+            body = f"复发：原单 {detail_url(host, cfg, target)}（{st.get('name') or ''}）已关闭，问题再次出现。\n\n{body}"
+        else:
+            notes.append(f"--same-as 给的工单 {target} 在飞书项目里查不到，按新建处理")
     me_key = client.me()
     if related is None:
         related = resolve_related_fields(client, cfg, given or {}, rel_notes, labels)
@@ -464,7 +752,13 @@ def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None
     if note:
         notes.append(note)
     fields = build_fields(cfg, title, body, me_key, client.required_fields(pk, wt), client.role_ids(pk, wt), given, who, related)
-    return "created", detail_url(host, cfg, client.create(pk, wt, fields))
+    wid = client.create(pk, wt, fields)
+    if ledger is not None:
+        try:
+            ledger.add(wid, title, where, project, stamp)
+        except (MeegleError, OSError) as e:  # 单已经建好了，记清单失败只提示，下次刷新会补上
+            notes.append(f"工单已建，但没写进本机清单：{e}")
+    return "created", detail_url(host, cfg, wid)
 
 
 def _plan_choices(f, related):
@@ -531,6 +825,7 @@ def describe_plan(name, project, related=None):
             + (f"。建单时按问题判断并传：{judge}" if judge else "")
             + (f"。自动填、不用传：{auto}" if auto else "")
             + (f"。工单标题按「{title_fmt}」自动生成，报告的 ## 标题只写缺陷简要说明，不要自己加【】前缀" if title_fmt else "")
+            + "。建单前先跑 --candidates 看未关闭的老单子，是同一个 bug 就加 --same-as <工单号>"
             + (f"。分派规则：{cfg['assign_rule'].strip()}（选好用 --assignee 姓名 传）" if (cfg.get("assign_rule") or "").strip() and len(cands) > 1 else "")
             + (f"。优先级规则：{cfg['priority_rule'].strip()}" if (cfg.get("priority_rule") or "").strip() else ""))
 
@@ -538,12 +833,14 @@ def describe_plan(name, project, related=None):
 def main(argv=None, *, load_runtime, client=None, out=None, err=None, now=None):
     out = out or sys.stdout
     err = err or sys.stderr
-    ap = argparse.ArgumentParser(description="把 bug 报告建成飞书项目工单；同名工单已存在就追加评论")
+    ap = argparse.ArgumentParser(description="把 bug 报告建成飞书项目工单；老单子还开着就追加评论")
     ap.add_argument("--project", required=True, help="项目名（客户端里登记的）")
     ap.add_argument("--file", help="报告 markdown，第一行 '## <标题>'")
     ap.add_argument("--plan", action="store_true", help="只打印本项目的飞书项目工单配置，不建单")
     ap.add_argument("--field", action="append", default=[], help="AI 判断的字段，格式 字段名=选项名，可重复")
     ap.add_argument("--assignee", help="按分派规则选的处理人姓名（必须在候选名单里，否则派给默认处理人）")
+    ap.add_argument("--candidates", action="store_true", help="只列出本空间未关闭的缺陷（本机清单，过期才联网刷新），供判断是不是老问题")
+    ap.add_argument("--same-as", help="判断是同一个 bug 的老工单号（或链接）：没关闭就追加评论，已关闭就新建")
     a = ap.parse_args(argv)
     try:
         rt = load_runtime()
@@ -563,6 +860,19 @@ def main(argv=None, *, load_runtime, client=None, out=None, err=None, now=None):
         cfg = project.get("meegle") or {}
         if not cfg.get("project_key"):
             raise MeegleError("这个项目还没配置飞书项目空间：请到客户端「项目」页选好空间和工单类型", EXIT_USAGE)
+        ledger = Ledger(ledger_root(rt), a.project, cfg)
+        try:
+            ledger.register()
+        except (MeegleError, OSError):
+            pass  # 只影响客户端里查看清单，不影响查重
+        client = client or Client()
+        if a.candidates:
+            notes = []
+            ledger.refresh(client, notes)
+            for n in notes:
+                print(f"[注意] {n}", file=out)
+            print(describe_candidates(ledger), file=out)
+            return EXIT_OK
         if not a.file:
             raise MeegleError("缺少 --file <报告 markdown>", EXIT_USAGE)
         try:
@@ -572,7 +882,8 @@ def main(argv=None, *, load_runtime, client=None, out=None, err=None, now=None):
         title, body = parse_report(text)
         given = parse_field_args(a.field)
         notes = []
-        action, url = record_work_item(client or Client(), cfg, title, body, now=now, given=given, wanted=a.assignee, notes=notes)
+        action, url = record_work_item(client, cfg, title, body, now=now, given=given, wanted=a.assignee, notes=notes,
+                                       ledger=ledger, same_as=parse_same_as(a.same_as), project=a.project)
     except IssueError as e:
         print(f"[失败] {e}", file=err)
         return e.code

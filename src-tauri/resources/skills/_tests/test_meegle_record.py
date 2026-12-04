@@ -2,7 +2,10 @@
 import importlib.util
 import io
 import json
+import os
+import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -43,10 +46,28 @@ REQUIRED = [
 REPORT = "## 售后单重复领取\n\n**复现步骤**\n\n1. 同时点两次领取\n"
 
 
+def _row(wid, name, closed=False):
+    return {"moql_field_list": [
+        {"key": "work_item_id", "value": {"long_value": int(wid)}},
+        {"key": "name", "value": {"string_value": name}},
+        {"key": "archiving_status", "value": {"bool_value": closed}},
+        {"key": "work_item_status", "value": {"key_label_value_list": [{"key": "CLOSED" if closed else "OPEN", "label": "关闭" if closed else "待研发认领"}]}},
+    ]}
+
+
 class FakeCli:
-    def __init__(self, same=None, required=REQUIRED, authed=True):
+    """open_items：[(id, 名称)] 空间里未完成的单；closed：{id: 名称} 已关闭的单；same：一张和报告同名的未完成单。"""
+
+    def __init__(self, same=None, required=REQUIRED, authed=True, open_items=None, closed=None, query_error=False):
         self.calls = []
-        self.same, self.required, self.authed = same, required, authed
+        self.required, self.authed, self.query_error = required, authed, query_error
+        self.open = list(open_items or []) + ([(same, "售后单重复领取")] if same else [])
+        self.closed = dict(closed or {})
+
+    def queries(self, kind):
+        """kind = open（拉清单）/ status（查单张）。"""
+        mark = "`是否完成` = false" if kind == "open" else "`工作项id` ="
+        return [a for a in self.calls if a[:2] == ["workitem", "query"] and mark in a[a.index("--mql") + 1]]
 
     def __call__(self, args):
         self.calls.append(args)
@@ -56,9 +77,17 @@ class FakeCli:
         if head == ("user", "me"):
             return {"user_key": "u_me", "name_cn": "我"}
         if head == ("workitem", "query"):
-            if not self.same:
-                return {"data": {}, "list": None}
-            return {"data": {"1": [{"moql_field_list": [{"key": "work_item_id", "value": {"long_value": self.same}}]}]}}
+            if self.query_error:
+                raise bm.MeegleError("网络不通", bm.EXIT_API)
+            mql = args[args.index("--mql") + 1]
+            if "`是否完成` = false" in mql:
+                return {"data": {"1": [_row(i, n) for i, n in self.open]}}
+            m = re.search(r"`工作项id` = (\d+)", mql)
+            if m:
+                wid = int(m.group(1))
+                hit = [_row(i, n) for i, n in self.open if int(i) == wid] + [_row(i, n, True) for i, n in self.closed.items() if int(i) == wid]
+                return {"data": {"1": hit}}
+            return {"data": {}, "list": None}
         if head == ("workitem", "meta-create-fields"):
             return {"FieldConfList": self.required}
         if head == ("workitem", "meta-roles"):
@@ -74,14 +103,19 @@ class FakeCli:
         return {f["field_key"]: f["field_value"] for f in json.loads(args[args.index("--params") + 1])["fields"]}
 
 
-def run_main(tmp_path, cli, project=None, extra=()):
+def run_main(tmp_path, cli, project=None, extra=(), report=REPORT, file=True):
     rep = tmp_path / "r.md"
-    rep.write_text(REPORT, encoding="utf-8")
+    rep.write_text(report, encoding="utf-8")
     proj = project if project is not None else {"record": {"meegle": True}, "meegle": CFG}
     out, err = io.StringIO(), io.StringIO()
-    code = bm.main(["--project", "demo", "--file", str(rep), *extra], load_runtime=lambda: {"projects": {"demo": proj}},
+    rt = {"projects": {"demo": proj}, "meegle_index_dir": str(tmp_path / "idx")}
+    code = bm.main(["--project", "demo", *(["--file", str(rep)] if file else []), *extra], load_runtime=lambda: rt,
                    client=bm.Client(run=cli), out=out, err=err, now=datetime(2026, 11, 20, 9, 30))
     return code, out.getvalue(), err.getvalue()
+
+
+def ledger(tmp_path, pk="pk1", cfg=None, project="demo"):
+    return bm.Ledger(tmp_path / "idx", project, {**(cfg or CFG), "project_key": pk})
 
 
 def test_creates_work_item_with_config_fields_reporter_and_assignee(tmp_path):
@@ -96,9 +130,10 @@ def test_creates_work_item_with_config_fields_reporter_and_assignee(tmp_path):
     assert json.loads(f["issue_reporter"]) == ["u_me"]
     owners = json.loads(f["role_owners"])
     assert {"role": "r5", "owners": ["u_li"]} in owners and {"role": "reporter", "owners": ["u_me"]} in owners
-    # 查重用的是同空间同类型、按名称精确匹配
-    q = next(a for a in cli.calls if a[:2] == ["workitem", "query"])
-    assert "`pk1`.`issue`" in q[-1] and "'售后单重复领取'" in q[-1]
+    # 查重：清单第一次用时拉一次同空间同类型的未完成单；新建的单记进清单
+    q = cli.queries("open")
+    assert len(q) == 1 and "`pk1`.`issue`" in q[0][-1]
+    assert [i["id"] for i in ledger(tmp_path).load()["items"]] == ["7001"]
 
 
 def test_same_name_appends_comment(tmp_path):
@@ -110,6 +145,7 @@ def test_same_name_appends_comment(tmp_path):
     assert c[c.index("--work-item-id") + 1] == "6001"
     assert "再次复现：2026-11-20 09:30" in c[c.index("--content") + 1]
     assert not any(a[:2] == ["workitem", "create"] for a in cli.calls)
+    assert len(cli.queries("status")) == 1  # 命中后只现查这一张
 
 
 def test_missing_required_field_is_config_error(tmp_path):
@@ -125,11 +161,6 @@ def test_not_logged_in_and_not_configured(tmp_path):
     assert code == 3 and "去登录" in err
     code, _, err = run_main(tmp_path, FakeCli(), project={"record": {"meegle": True}})
     assert code == 2 and "还没配置飞书项目空间" in err
-
-
-def test_titles_with_quotes_skip_dedupe(tmp_path):
-    c = bm.Client(run=FakeCli(same=1))
-    assert c.find_same_name("pk", "issue", "it's broken") is None
 
 
 def test_plan_describes_config():
@@ -377,9 +408,8 @@ def test_auto_min_version_and_title_format(tmp_path):
     assert f["field_pf"] == "pdd"
     assert f["name"] == "【用户反馈缺陷】【2.3.4】【拼多多】售后单重复领取"
     assert "[注意]" not in out
-    # 查同名按最终标题查
-    q = [a for a in cli.calls if a[:2] == ["workitem", "query"] and "`issue`" in a[-1]]
-    assert q and "'【用户反馈缺陷】【2.3.4】【拼多多】售后单重复领取'" in q[0][-1]
+    # 清单里记的是最终标题，下次同名才对得上
+    assert ledger(tmp_path, cfg=TITLE_CFG).load()["items"][0]["name"] == "【用户反馈缺陷】【2.3.4】【拼多多】售后单重复领取"
 
 
 def test_title_format_strips_prefix_ai_already_wrote(tmp_path):
@@ -434,3 +464,202 @@ def test_min_version_skips_finished_versions(tmp_path):
     all_done = [(n, i, ("Finished", "已结束")) for n, i, _ in statuses]
     cands = bm.Client(run=FakeStatusCli(all_done)).related_candidates("pk1", "issue", "field_3d90a0")
     assert len(cands) == 5
+
+
+# ---------- 老单子查重：本机清单 + --candidates + --same-as ----------
+
+REPORT_LOC = "## 翻页后漏单\n\n**修复建议**\n\n1. 改 flows/list.py:120 的翻页条件（flows/list.py:120）\n2. 见 src\\api\\page.ts:33\n"
+
+
+def candidates(tmp_path, cli):
+    return run_main(tmp_path, cli, extra=["--candidates"], file=False)
+
+
+def test_candidates_lists_open_items_and_syncs_at_most_every_4_hours(tmp_path):
+    cli = FakeCli(open_items=[(7100, "【生产】【VOC】标签导出为空"), (7200, "【生产】【FreeClaw】翻页漏单")])
+    code, out, err = candidates(tmp_path, cli)
+    assert code == 0, err
+    assert "共 2 条" in out and "#7200 【生产】【FreeClaw】翻页漏单" in out and "--same-as" in out
+    assert out.index("#7200") < out.index("#7100")  # 新的在前
+    # 4 小时内再看、再建单都不联网拉清单
+    candidates(tmp_path, cli)
+    run_main(tmp_path, cli)
+    assert len(cli.queries("open")) == 1
+    # 过期了才刷新
+    lg = ledger(tmp_path)
+    d = lg.load()
+    d["synced_at"] = time.time() - bm.SYNC_SECONDS - 10
+    lg._save(d)
+    candidates(tmp_path, cli)
+    assert len(cli.queries("open")) == 2
+
+
+def test_candidates_when_nothing_open(tmp_path):
+    code, out, _ = candidates(tmp_path, FakeCli())
+    assert code == 0 and "没有未关闭的缺陷" in out
+
+
+def test_sync_keeps_local_locations_and_drops_closed(tmp_path):
+    lg = ledger(tmp_path)
+    lg.add("7200", "翻页漏单", ["flows/list.py:120"], "jev-rpa", "2026-11-20 09:30")
+    lg.add("7100", "已关的单", [], "jev-rpa", None)
+    lg.sync(bm.Client(run=FakeCli(open_items=[(7200, "【生产】翻页漏单（改名了）"), (7300, "别人手工建的")])))
+    items = {i["id"]: i for i in lg.load()["items"]}
+    assert set(items) == {"7200", "7300"}
+    assert items["7200"]["name"] == "【生产】翻页漏单（改名了）" and items["7200"]["where"] == ["flows/list.py:120"]
+
+
+def test_same_as_open_ticket_appends_comment(tmp_path):
+    cli = FakeCli(open_items=[(7200, "翻页漏单（老标题）")])
+    code, out, err = run_main(tmp_path, cli, extra=["--same-as", "#7200"], report=REPORT_LOC)
+    assert code == 0, err
+    assert out.strip() == "已在飞书项目工单 https://project.feishu.cn/bot/issue/detail/7200 追加评论"
+    c = next(a for a in cli.calls if a[:2] == ["comment", "add"])
+    assert c[c.index("--work-item-id") + 1] == "7200"
+    assert not any(a[:2] == ["workitem", "create"] for a in cli.calls)
+    # 指定了老单子就不用拉清单，只查这一张
+    assert not cli.queries("open") and len(cli.queries("status")) == 1
+
+
+def test_same_as_accepts_link():
+    assert bm.parse_same_as("https://project.feishu.cn/bot/issue/detail/7195933861") == "7195933861"
+    assert bm.parse_same_as(None) is None
+
+
+def test_same_as_closed_ticket_creates_new_with_reference(tmp_path):
+    cli = FakeCli(closed={7200: "翻页漏单（已修）"})
+    lg = ledger(tmp_path)
+    lg.add("7200", "翻页漏单（已修）")
+    code, out, err = run_main(tmp_path, cli, extra=["--same-as", "7200"], report=REPORT_LOC)
+    assert code == 0, err
+    assert "[注意] 原单 https://project.feishu.cn/bot/issue/detail/7200 已关闭，重新建了一张" in out
+    assert "已创建飞书项目工单：https://project.feishu.cn/bot/issue/detail/7001" in out
+    desc = cli.created_fields()["description"]
+    assert desc.startswith("复发：原单 https://project.feishu.cn/bot/issue/detail/7200（翻页漏单（已修））已关闭")
+    assert not any(a[:2] == ["comment", "add"] for a in cli.calls)
+    items = lg.load()["items"]
+    assert [i["id"] for i in items] == ["7001"]  # 关掉的移出清单，新单记进来
+    assert items[0]["where"] == ["flows/list.py:120", "src/api/page.ts:33"] and items[0]["project"] == "demo"
+
+
+def test_same_as_unknown_ticket_creates_new_with_note(tmp_path):
+    code, out, _ = run_main(tmp_path, FakeCli(), extra=["--same-as", "9999"])
+    assert code == 0
+    assert "[注意] --same-as 给的工单 9999 在飞书项目里查不到，按新建处理" in out
+    assert "已创建飞书项目工单" in out
+
+
+def test_same_name_closed_in_space_is_recreated_not_commented(tmp_path):
+    """清单里同名、但这张单刚被关掉（清单还没刷新）：现查状态发现已关闭，重建。"""
+    cli = FakeCli(closed={6001: "售后单重复领取"})
+    lg = ledger(tmp_path)
+    lg._save({**lg._head(), "synced_at": time.time(), "items": [{"id": "6001", "name": "售后单重复领取"}]})
+    code, out, _ = run_main(tmp_path, cli)
+    assert code == 0 and "已关闭，重新建了一张" in out
+    assert not any(a[:2] == ["comment", "add"] for a in cli.calls)
+
+
+def test_created_ticket_shows_up_in_candidates_with_location(tmp_path):
+    cli = FakeCli()
+    run_main(tmp_path, cli, report=REPORT_LOC)
+    _, out, _ = candidates(tmp_path, cli)
+    assert "#7001 翻页后漏单（位置 flows/list.py:120、src/api/page.ts:33；最近出现 2026-11-20 09:30）" in out
+
+
+def test_sync_failure_falls_back_to_old_ledger(tmp_path):
+    lg = ledger(tmp_path)
+    lg.add("7200", "翻页漏单")  # synced_at 还是 0，算过期
+    code, out, _ = candidates(tmp_path, FakeCli(query_error=True))
+    assert code == 0
+    assert "[注意] 工单清单刷新失败，用的是本机旧清单" in out and "#7200 翻页漏单" in out
+
+
+def test_stale_lock_is_cleared(tmp_path):
+    lg = ledger(tmp_path)
+    lock = lg.path.with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("", encoding="utf-8")
+    old = time.time() - 120
+    os.utime(lock, (old, old))
+    lg.add("1", "x")
+    assert lg.find_name("x")["id"] == "1" and not lock.exists()
+
+
+class FakePagedCli(FakeCli):
+    """真实 MQL 每页最多 50 条：第一页带 session_id 和总数，后面按 page_num 翻。"""
+
+    def __call__(self, args):
+        if args[:2] == ["workitem", "query"] and "--params" in args:
+            self.calls.append(args)
+            p = json.loads(args[args.index("--params") + 1])
+            assert p["session_id"] == "s1" and "mql" not in p
+            n = p["group_pagination_list"][0]["page_num"]
+            return {"data": {"1": [_row(i, nm) for i, nm in self.open[(n - 1) * 50:n * 50]]}}
+        d = super().__call__(args)
+        if args[:2] == ["workitem", "query"] and "`是否完成` = false" in args[-1]:
+            d = {"data": {"1": d["data"]["1"][:50]}, "list": [{"count": len(self.open), "group_infos": [{"group_id": "1"}]}],
+                 "session_id": "s1"}
+        return d
+
+
+def test_sync_pages_through_all_open_items(tmp_path):
+    cli = FakePagedCli(open_items=[(8000 + k, f"单{k}") for k in range(96)])
+    _, out, _ = candidates(tmp_path, cli)
+    assert "共 96 条" in out
+    assert len(ledger(tmp_path).load()["items"]) == 96
+    assert len([a for a in cli.calls if a[:2] == ["workitem", "query"]]) == 2
+
+
+SCOPED_CFG = {**CFG, "fields": [
+    {"field_key": "template", "field_name": "缺陷类型", "value": "10047338", "label": "用户反馈缺陷"},
+    {"field_key": "business", "field_name": "业务线", "value": "6abb3c", "label": "FreeClaw"},
+]}
+
+
+def test_scope_from_fixed_business_and_template():
+    conds, desc = bm.ledger_scope(SCOPED_CFG)
+    assert conds == ["`缺陷类型` = '<id:10047338>'", "`业务线` = '<id:6abb3c>'"]
+    assert desc == "缺陷类型=用户反馈缺陷、业务线=FreeClaw"
+    # 优先级、涉及端这类会被人改的字段不拿来过滤
+    assert bm.ledger_scope(CFG) == ([], "")
+
+
+def test_scope_from_ai_business_options():
+    cfg = {**CFG, "fields": [], "ai_fields": [{"field_key": "business", "field_name": "业务线", "field_type": "business",
+                                               "options": [{"id": "voc1", "name": "VOC"}, {"id": "qc1", "name": "质检"}]}]}
+    assert bm.ledger_scope(cfg) == (["`业务线` in ('<id:voc1>', '<id:qc1>')"], "业务线=VOC/质检")
+
+
+def test_ledger_is_per_project_and_sync_uses_scope(tmp_path):
+    cli = FakeCli(open_items=[(7200, "翻页漏单")])
+    code, out, err = run_main(tmp_path, cli, project={"record": {"meegle": True}, "meegle": SCOPED_CFG}, extra=["--candidates"], file=False)
+    assert code == 0, err
+    assert "本项目（demo）未关闭的缺陷共 1 条" in out and "范围 缺陷类型=用户反馈缺陷、业务线=FreeClaw" in out
+    mql = cli.queries("open")[0][-1]
+    assert "`是否完成` = false AND `缺陷类型` = '<id:10047338>' AND `业务线` = '<id:6abb3c>'" in mql
+    m = json.loads((tmp_path / "idx" / "projects.json").read_text(encoding="utf-8"))
+    d = json.loads((tmp_path / "idx" / m["demo"]).read_text(encoding="utf-8"))
+    assert (d["projects"], d["project_key"], d["scope"]) == (["demo"], "pk1", "缺陷类型=用户反馈缺陷、业务线=FreeClaw")
+    # 范围配置改了：换一份清单，不等 4 小时就按新范围拉；projects.json 跟着指过去
+    run_main(tmp_path, cli, extra=["--candidates"], file=False)
+    assert len(cli.queries("open")) == 2 and "AND" not in cli.queries("open")[1][-1]
+    m2 = json.loads((tmp_path / "idx" / "projects.json").read_text(encoding="utf-8"))
+    assert m2["demo"] != m["demo"]
+
+
+def test_projects_with_same_scope_share_one_ledger(tmp_path):
+    """同一个产品拆成几个仓库登记（woadmin / wobackend ……）：范围一样，共用清单，一边建的单另一边查重看得到。"""
+    a = ledger(tmp_path, cfg=SCOPED_CFG, project="woadmin")
+    b = ledger(tmp_path, cfg=SCOPED_CFG, project="wobackend")
+    other = ledger(tmp_path, cfg=CFG, project="voc")
+    assert a.path == b.path and a.path != other.path
+    a.add("7001", "翻页漏单", ["admin/list.ts:9"], "woadmin", "2026-12-04 10:00")
+    b.touch("7001", ["svc/page.go:30"], "2026-12-04 11:00")
+    item = b.find_name("翻页漏单")
+    assert item["where"] == ["admin/list.ts:9", "svc/page.go:30"] and item["project"] == "woadmin"
+    assert b.load()["projects"] == ["woadmin", "wobackend"]
+    assert other.find_name("翻页漏单") is None
+    a.register()
+    b.register()
+    m = json.loads((tmp_path / "idx" / "projects.json").read_text(encoding="utf-8"))
+    assert m == {"woadmin": a.path.name, "wobackend": a.path.name}

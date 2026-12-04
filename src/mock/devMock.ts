@@ -861,6 +861,24 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
         { id: "7165839476", name: "2.4.2" },
         { id: "7150000001", name: "2.4.1" },
       ]);
+    case "meegle_ledger":
+      return delay(
+        String(a.project) === "jev-rpa"
+          ? {
+              path: "C:/Users/me/AppData/Roaming/Beetle/meegle-index/jev-rpa.json",
+              exists: true,
+              synced_at: Date.now() / 1000 - 3600,
+              scope: "缺陷类型=用户反馈缺陷、业务线=FreeClaw",
+              projects: ["jev-rpa"],
+              items: [
+                { id: "7196051135", name: "【生产】【FreeClaw】拼多多负向申诉：列表某行没有「查看详情」链接，取单超时让整店失败", where: ["flows/pdd_appeal.py:212"], seen: "2026-12-04 10:12" },
+                { id: "7195933861", name: "【生产】【FreeClaw】客户端左下角「云端暂不可达」提示只在启动时判断一次", where: [], seen: null },
+              ],
+            }
+          : { path: "", exists: false, synced_at: null, scope: "", projects: [], items: [] },
+      );
+    case "open_meegle_ledger":
+      return delay(null);
     case "meegle_users":
       return delay(String(a.query).trim() ? [{ user_key: "u_1", name: "李四", email: "lisi@example.com" }] : []);
     case "lark_tasklists":

@@ -22,6 +22,7 @@ import {
 import { useEnvFix } from "../../hooks/useEnvFix";
 import { Select } from "../ui";
 import { PersonPicker, type PersonHit } from "./PersonPicker";
+import { MeegleLedgerRow } from "./MeegleLedger";
 
 export const emptyMeegle = (): MeegleTarget => ({
   project_key: "",
@@ -598,6 +599,8 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
               />
             </div>
           )}
+
+          {!!t.project_key && k !== "new" && <MeegleLedgerRow project={k} target={t} />}
 
           {form && (
             <div>

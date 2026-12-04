@@ -94,7 +94,7 @@ export interface RecordOpts {
   issue: boolean;
   /** 追加到群配置的飞书文档。 */
   feishu_doc: boolean;
-  /** 用飞书项目 CLI（meegle）建工单；同名工单已存在则追加评论。旧配置没有这个字段。 */
+  /** 用飞书项目 CLI（meegle）建工单；老单子还开着则追加评论（本机未关闭工单清单 + AI 判断）。旧配置没有这个字段。 */
   meegle?: boolean;
   /** 以机器人主人身份建飞书任务。旧配置没有这个字段。 */
   feishu_task?: boolean;
@@ -372,6 +372,29 @@ export const meegleForm = (projectKey: string, workItemType: string) => invoke<M
 export const meegleRelated = (projectKey: string, workItemType: string) =>
   invoke<{ id: string; name: string }[]>("meegle_related", { projectKey, workItemType });
 export const meegleUsers = (query: string) => invoke<MeegleUserHit[]>("meegle_users", { query });
+/** 建单查重用的本机未关闭工单清单（按项目一份，机器人建单时自动维护）。 */
+export interface MeegleLedgerItem {
+  id: string;
+  name: string;
+  /** 机器人记下的根因位置（文件:行号） */
+  where: string[];
+  /** 最近一次建单 / 追加评论的时间 */
+  seen: string | null;
+}
+export interface MeegleLedger {
+  path: string;
+  exists: boolean;
+  /** 上次联网同步的时间（秒级时间戳） */
+  synced_at: number | null;
+  /** 查重范围，如「缺陷类型=用户反馈缺陷、业务线=FreeClaw」 */
+  scope: string;
+  /** 共用这份清单的项目（查重范围相同的项目共用，如同一个产品拆成几个仓库） */
+  projects: string[];
+  items: MeegleLedgerItem[];
+}
+export const meegleLedger = (project: string) => invoke<MeegleLedger>("meegle_ledger", { project });
+/** 用系统默认程序打开清单文件；还没生成时报错。 */
+export const openMeegleLedger = (project: string) => invoke<void>("open_meegle_ledger", { project });
 export const larkTasklists = () => invoke<Tasklist[]>("lark_tasklists");
 export const larkUsers = (query: string) => invoke<LarkUserHit[]>("lark_users", { query });
 /** `password` 为 null / 空串 = 保留已保存的密码（编辑时留空不修改）。 */

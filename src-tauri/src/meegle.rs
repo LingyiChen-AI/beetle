@@ -481,10 +481,134 @@ pub async fn lark_users(query: String) -> Result<Vec<LarkUserHit>, String> {
     .await
 }
 
+/// 建单查重用的本机未关闭工单清单（技能脚本 bp_meegle.py 的 `Ledger` 写）。查重范围相同的项目共用一份，
+/// `<meegle-index>/projects.json` 记「项目名 → 清单文件名」；还没记过的项目返回 None。
+pub fn ledger_path_in(dir: &Path, project: &str) -> Option<PathBuf> {
+    let map: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("projects.json")).ok()?).ok()?;
+    let name = map.get(project)?.as_str()?;
+    // 只认本目录下的普通文件名，防止配置被改成别的路径
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))).then(|| dir.join(name))
+}
+
+pub fn ledger_path(project: &str) -> Option<PathBuf> {
+    ledger_path_in(&crate::workspace::meegle_index_dir(), project)
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct LedgerItem {
+    pub id: String,
+    pub name: String,
+    /// 机器人建单 / 追加时记下的根因位置（文件:行号）
+    #[serde(rename = "where")]
+    pub where_: Vec<String>,
+    /// 最近一次建单或追加评论的时间
+    pub seen: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct LedgerView {
+    pub path: String,
+    pub exists: bool,
+    /// 上次联网同步的时间（秒级时间戳），没同步过为 None
+    pub synced_at: Option<f64>,
+    /// 查重范围说明，如「缺陷类型=用户反馈缺陷、业务线=FreeClaw」
+    pub scope: String,
+    /// 共用这份清单的项目（同一个产品拆成几个仓库登记时会有多个）
+    pub projects: Vec<String>,
+    pub items: Vec<LedgerItem>,
+}
+
+pub fn parse_ledger(path: &Path) -> LedgerView {
+    let v: Option<Value> = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let v = v.unwrap_or(Value::Null);
+    let items = v["items"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|i| {
+                    let id = match &i["id"] {
+                        Value::String(x) => x.clone(),
+                        Value::Number(n) => n.to_string(),
+                        _ => return None,
+                    };
+                    Some(LedgerItem {
+                        id,
+                        name: s(i, "name"),
+                        where_: i["where"].as_array().map(|w| w.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                        seen: i["seen"].as_str().map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    LedgerView {
+        path: path.to_string_lossy().into_owned(),
+        exists: path.is_file(),
+        synced_at: v["synced_at"].as_f64().filter(|t| *t > 0.0),
+        scope: s(&v, "scope"),
+        projects: v["projects"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        items,
+    }
+}
+
+/// 项目页「查重清单」：读本机清单。还没建过单 / 没查过重时 `exists` 为 false、列表为空。
+#[tauri::command]
+pub async fn meegle_ledger(project: String) -> Result<LedgerView, String> {
+    crate::commands::blocking(move || {
+        Ok(match ledger_path(&project) {
+            Some(p) => parse_ledger(&p),
+            None => LedgerView { path: String::new(), exists: false, synced_at: None, scope: String::new(), projects: vec![], items: vec![] },
+        })
+    })
+    .await
+}
+
+/// 用系统默认程序打开清单文件。
+#[tauri::command]
+pub async fn open_meegle_ledger(app: tauri::AppHandle, project: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = ledger_path(&project).filter(|p| p.is_file());
+    let Some(path) = path else {
+        return Err("这个项目还没有查重清单：机器人第一次给它建飞书项目工单时会自动生成".into());
+    };
+    app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| format!("打开清单文件失败：{e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ledger_path_from_project_map() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(ledger_path_in(dir.path(), "woadmin"), None, "还没有 projects.json");
+        std::fs::write(dir.path().join("projects.json"), r#"{"woadmin":"pk__issue__ab12.json","wobackend":"pk__issue__ab12.json","bad":"../x.json"}"#).unwrap();
+        assert_eq!(ledger_path_in(dir.path(), "woadmin"), Some(dir.path().join("pk__issue__ab12.json")));
+        assert_eq!(ledger_path_in(dir.path(), "wobackend"), ledger_path_in(dir.path(), "woadmin"));
+        assert_eq!(ledger_path_in(dir.path(), "bad"), None, "不认带路径的文件名");
+        assert_eq!(ledger_path_in(dir.path(), "nope"), None);
+    }
+
+    #[test]
+    fn parse_ledger_reads_items_and_tolerates_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("demo.json");
+        let v = parse_ledger(&p);
+        assert!(!v.exists && v.items.is_empty() && v.synced_at.is_none());
+        std::fs::write(
+            &p,
+            r#"{"scope":"业务线=FreeClaw","projects":["woadmin","wobackend"],"synced_at":1764812345.5,"items":[{"id":"7200","name":"翻页漏单","where":["a.py:1"],"seen":"2026-12-04 10:00"},{"id":7300,"name":"别人建的"},{"name":"没 id"}]}"#,
+        )
+        .unwrap();
+        let v = parse_ledger(&p);
+        assert!(v.exists);
+        assert_eq!((v.scope.as_str(), v.synced_at), ("业务线=FreeClaw", Some(1764812345.5)));
+        assert_eq!(v.projects, ["woadmin", "wobackend"]);
+        assert_eq!(v.items.len(), 2);
+        assert_eq!(v.items[0], LedgerItem { id: "7200".into(), name: "翻页漏单".into(), where_: vec!["a.py:1".into()], seen: Some("2026-12-04 10:00".into()) });
+        assert_eq!((v.items[1].id.as_str(), v.items[1].seen.as_deref()), ("7300", None));
+    }
 
     #[test]
     fn script_path_next_to_npm_shim() {

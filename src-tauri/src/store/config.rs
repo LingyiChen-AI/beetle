@@ -160,7 +160,7 @@ pub struct RecordOpts {
     /// 追加到群配置的飞书文档。
     #[serde(default = "yes")]
     pub feishu_doc: bool,
-    /// 用飞书项目 CLI（meegle）在配置好的空间里建工单；同名工单已存在则追加评论。
+    /// 用飞书项目 CLI（meegle）在配置好的空间里建工单；老单子还开着则追加评论（本机未关闭工单清单 + AI 判断）。
     #[serde(default)]
     pub meegle: bool,
     /// 用 lark-cli 以机器人主人的身份建飞书任务（可选放进任务清单、指定负责人）。
