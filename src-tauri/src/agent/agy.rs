@@ -102,6 +102,17 @@ impl AgentEngine for Agy {
 const SILENT_TOOLS: &[&str] = &["update_steps"];
 
 fn parse_step(s: &Value) -> Vec<AgentEvent> {
+    if s["step_type"] == "agent_response" {
+        let delta = s["text_delta"].as_str().unwrap_or("");
+        if delta.is_empty() {
+            return vec![];
+        }
+        let step = s["step_index"].as_i64().unwrap_or(0);
+        return vec![AgentEvent::ResponseDelta {
+            step,
+            text: delta.to_string(),
+        }];
+    }
     if s["step_type"] != "tool" {
         return vec![];
     }
@@ -266,7 +277,48 @@ mod tests {
         let line = br#"{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"python C:/x/chat-context/scripts/chat_context.py --limit 20"}}}}"#;
         assert!(matches!(&Agy.parse_line(line)[..], [AgentEvent::Step { kind: StepKind::ReadChat, .. }]));
         assert!(Agy.parse_line(b"not json").is_empty());
-        assert!(Agy.parse_line(br#"{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"OK"}}"#).is_empty());
+        assert!(matches!(
+            &Agy.parse_line(br#"{"event":"step_update","step_update":{"step_index":3,"step_type":"agent_response","state":"ACTIVE","text_delta":"OK"}}"#)[..],
+            [AgentEvent::ResponseDelta { step: 3, text }] if text == "OK"
+        ));
+    }
+
+    #[test]
+    fn agy_last_response_keeps_only_final_step_and_drops_middle_monologue() {
+        use super::super::LastResponse;
+        let run = |text: &str| {
+            let mut last = LastResponse::default();
+            let mut final_text = None;
+            for ev in parse_all(&Agy, text) {
+                match ev {
+                    AgentEvent::ResponseDelta { step, text } => last.push(step, &text),
+                    AgentEvent::Final(t) => final_text = Some(last.resolve(t)),
+                    _ => {}
+                }
+            }
+            final_text
+        };
+        // 真实 agy-ok fixture 里 step 1/4/7/10/12 都是中间过程话，step 14 才是最终回复
+        let ok = run(&fixture("agy-ok.jsonl")).expect("应有最终回复");
+        assert!(ok.starts_with("已完成全部操作"), "应从最后一步开始：{ok}");
+        assert!(ok.contains("PEAR"), "应包含最终结论：{ok}");
+        assert!(!ok.contains("先新建 `b.txt`"), "不应混入第 1 步过渡话：{ok}");
+        assert!(!ok.contains("沙盒内读取"), "不应混入第 10 步过渡话：{ok}");
+
+        // 模拟线上思考泄漏：step 12 吐英文独白，step 90 吐正式报告，result.response 拼了两段
+        let leaked = [
+            r#"{"event":"step_update","step_update":{"step_index":12,"state":"ACTIVE","step_type":"agent_response","text_delta":"Testing in progress... I shouldn't write anything!"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":12,"state":"DONE","step_type":"agent_response","text_delta":"\n"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":90,"state":"ACTIVE","step_type":"agent_response","text_delta":"【结论】\n表单正常"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":90,"state":"DONE","step_type":"agent_response","text_delta":"\n"}}"#,
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"Testing in progress... I shouldn't write anything!\n【结论】\n表单正常\n"}}"#,
+        ]
+        .join("\n");
+        assert_eq!(run(&leaked).as_deref(), Some("【结论】\n表单正常"));
+
+        // 只有 result 没有流式片段时回退 result.response
+        let only_result = r#"{"event":"result","result":{"status":"SUCCESS","response":"直接结果"}}"#;
+        assert_eq!(run(only_result).as_deref(), Some("直接结果"));
     }
 
     #[test]

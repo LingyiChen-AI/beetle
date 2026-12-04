@@ -278,13 +278,15 @@ pub async fn draft_impl(description: String) -> Result<String, String> {
     agent::clear_stale_outputs(&spec);
     let mut child = proc::spawn(&spec)?;
     let mut lines = child.lines();
+    let mut last_resp = agent::LastResponse::default();
     let mut final_text: Option<String> = None;
     let mut error: Option<String> = None;
     let read = async {
         while let Some(line) = lines.recv().await {
             for ev in engine.parse_line(&line) {
                 match ev {
-                    agent::AgentEvent::Final(t) => final_text = Some(t),
+                    agent::AgentEvent::ResponseDelta { step, text } => last_resp.push(step, &text),
+                    agent::AgentEvent::Final(t) => final_text = Some(last_resp.resolve(t)),
                     agent::AgentEvent::Error(e) => error = Some(e),
                     _ => {}
                 }

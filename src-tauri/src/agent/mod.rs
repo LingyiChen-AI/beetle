@@ -51,9 +51,54 @@ pub enum AgentEvent {
         title: String,
         detail: String,
     },
+    /// 流式助手回复片段（按引擎 step_index 分段，不直接作为最终答案，只在收到 Final 时用于取最后一段）。
+    ResponseDelta {
+        step: i64,
+        text: String,
+    },
     /// 最终答案，只会来自引擎的最终结果通道。
     Final(String),
     Error(String),
+}
+
+/// 按 step_index 追踪流式助手回复，只保留最后一个非空步骤的文本。
+/// agy 的 `result.response` 会把整次会话里所有中间 `agent_response` 拼在一起，
+/// 收到 `AgentEvent::Final` 时优先取最后一段，过滤掉中间思考或过渡话。
+#[derive(Default)]
+pub struct LastResponse {
+    current: Option<(i64, String)>,
+    last_non_empty: Option<String>,
+}
+
+impl LastResponse {
+    pub fn push(&mut self, step: i64, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        match &mut self.current {
+            Some((cur_step, buf)) if *cur_step == step => buf.push_str(delta),
+            other => {
+                if let Some((_, prev)) = other.take() {
+                    let t = prev.trim();
+                    if !t.is_empty() {
+                        self.last_non_empty = Some(t.to_string());
+                    }
+                }
+                *other = Some((step, delta.to_string()));
+            }
+        }
+    }
+
+    /// 收到 `AgentEvent::Final(fallback)` 时调用：优先返回最后一个非空步骤的文本，无流式片段则回退 `fallback`。
+    pub fn resolve(&mut self, fallback: String) -> String {
+        if let Some((_, cur)) = self.current.take() {
+            let t = cur.trim();
+            if !t.is_empty() {
+                self.last_non_empty = Some(t.to_string());
+            }
+        }
+        self.last_non_empty.take().unwrap_or(fallback)
+    }
 }
 
 pub trait AgentEngine: Send + Sync {

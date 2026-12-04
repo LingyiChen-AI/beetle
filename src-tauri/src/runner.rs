@@ -297,6 +297,10 @@ async fn execute<F: Fn(&StepRecord)>(
     let mut spec = engine.launch(&program, &req);
     // 直连查库（beetle --db-query）写审计时用它关联到本次运行。
     spec.env.push(("BEETLE_RUN_ID".into(), rec.id.clone()));
+    spec.env.push((
+        "BEETLE_REPLY_FILES_DIR".into(),
+        workspace::reply_files_dir(&ws.runtime_json).to_string_lossy().replace('\\', "/"),
+    ));
     agent::clear_stale_outputs(&spec);
     let mut child = match proc::spawn(&spec) {
         Ok(c) => c,
@@ -323,6 +327,7 @@ async fn execute<F: Fn(&StepRecord)>(
     let deadline = tokio::time::sleep(run_timeout(bot));
     tokio::pin!(deadline);
     let mut stop: Option<Stop> = None;
+    let mut last_resp = agent::LastResponse::default();
     let mut final_text: Option<String> = None;
     let mut error: Option<String> = None;
     loop {
@@ -344,7 +349,8 @@ async fn execute<F: Fn(&StepRecord)>(
                             }
                             steps.emit(kind, &title, &detail);
                         }
-                        AgentEvent::Final(t) => final_text = Some(t),
+                        AgentEvent::ResponseDelta { step, text } => last_resp.push(step, &text),
+                        AgentEvent::Final(t) => final_text = Some(last_resp.resolve(t)),
                         AgentEvent::Error(e) => {
                             steps.emit(StepKind::Error, "Agent 报告错误", &e);
                             error = Some(e);

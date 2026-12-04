@@ -113,6 +113,10 @@ pub trait Transport: Send + Sync {
     fn reply_card<'a>(&'a self, _message_id: &'a str, _card: &'a serde_json::Value) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async { Err("传输层不支持卡片消息".to_string()) })
     }
+    /// 上传并用文件消息回复，返回新消息的 message_id。默认不支持。
+    fn reply_file<'a>(&'a self, _message_id: &'a str, _file_name: &'a str, _bytes: &'a [u8]) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Err("传输层不支持文件消息".to_string()) })
+    }
     /// 加「处理中」表情，返回 reaction_id；失败返回 None。
     fn add_working_reaction<'a>(&'a self, message_id: &'a str) -> BoxFuture<'a, Option<String>>;
     fn remove_working_reaction<'a>(&'a self, message_id: &'a str, reaction_id: &'a str) -> BoxFuture<'a, ()>;
@@ -137,6 +141,10 @@ impl Transport for FeishuTransport {
         Box::pin(self.0.reply_card(message_id, card))
     }
 
+    fn reply_file<'a>(&'a self, message_id: &'a str, file_name: &'a str, bytes: &'a [u8]) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(self.0.reply_file(message_id, file_name, bytes))
+    }
+
     fn add_working_reaction<'a>(&'a self, message_id: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(self.0.working_reaction(message_id))
     }
@@ -157,6 +165,28 @@ pub fn feishu_transport() -> TransportFactory {
 
 /// 审 PR 的最终回复不是约定格式时，续会话让模型修复的次数。
 pub const REVIEW_REPAIR_ATTEMPTS: u32 = 2;
+
+/// 通用 Markdown 卡片（飞书 Card JSON 2.0）单条内容字节上限（飞书卡片整体上限 30 KB，留余量防拒收）。
+const MARKDOWN_CARD_MAX_BYTES: usize = 28_000;
+
+/// 构造飞书 Card JSON 2.0 通用 Markdown 卡片（支持标题、加粗、列表、代码块、链接与原生表格）。
+pub fn markdown_card(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "2.0",
+        "config": {
+            "wide_screen_mode": true,
+            "update_multi": true
+        },
+        "body": {
+            "elements": [
+                {
+                    "tag": "markdown",
+                    "content": text
+                }
+            ]
+        }
+    })
+}
 
 /// 修复审查结果的追加指令（续上一轮会话发给模型）。
 pub fn review_repair_prompt(err: &str) -> String {
@@ -941,10 +971,18 @@ impl Inner {
                 }
             }
             self.reply_review(&t, &mut rec, &text, job.pr.as_ref()).await;
+            crate::workspace::cleanup_reply_files(&crate::workspace::reply_files_dir_for(&bot.id, &group.slug, &job.run_id));
             return;
         }
+        let files_dir = crate::workspace::reply_files_dir_for(&bot.id, &group.slug, &job.run_id);
         let text = lock(&self.throttle).reply(&bot.id, &outcome, bot.engine, bot.timeout_minutes);
-        self.reply_and_record(&t, &mut rec, &text).await;
+        if matches!(outcome, runner::Outcome::Replied(_)) {
+            self.reply_markdown_and_record(&t, &mut rec, &text).await;
+            self.send_reply_files(&t, &mut rec, &files_dir).await;
+        } else {
+            crate::workspace::cleanup_reply_files(&files_dir);
+            self.reply_and_record(&t, &mut rec, &text).await;
+        }
     }
 
     /// 运行步骤推给界面：第一个步骤落库时运行记录刚变成「运行中」，顺便推一次记录。
@@ -1084,6 +1122,50 @@ impl Inner {
         rec.error = Some(error.to_string());
         rec.finished_at = Some(now_ms());
         self.reply_and_record(t, &mut rec, reply).await;
+    }
+
+    /// 优先用飞书 Card 2.0 Markdown 卡片回复；超长或发送失败时自动退回纯文本，不丢消息。
+    async fn reply_markdown_and_record(&self, t: &Arc<dyn Transport>, rec: &mut RunRecord, text: &str) {
+        if text.len() <= MARKDOWN_CARD_MAX_BYTES {
+            let card = markdown_card(text);
+            match t.reply_card(&rec.trigger_message_id, &card).await {
+                Ok(id) => {
+                    rec.reply_message_id = id;
+                    if let Err(e) = self.deps.runner.store.update_run(rec) {
+                        log(format!("更新运行记录失败：{e}"));
+                    }
+                    self.deps.events.run_updated(RunUpdatedEvent { run: rec.clone() });
+                    return;
+                }
+                Err(e) => {
+                    log(format!("运行 {} 的 Markdown 卡片发送失败，改发纯文本：{e}", rec.id));
+                }
+            }
+        }
+        self.reply_and_record(t, rec, text).await;
+    }
+
+    /// 扫描并发送本次运行产出的待发附件（Excel / CSV 等），发完清理目录。
+    async fn send_reply_files(&self, t: &Arc<dyn Transport>, rec: &mut RunRecord, files_dir: &std::path::Path) {
+        let (files, mut notes) = crate::workspace::take_reply_files(files_dir);
+        for f in files {
+            if let Err(e) = t.reply_file(&rec.trigger_message_id, &f.name, &f.bytes).await {
+                log(format!("运行 {} 发送附件 {} 失败：{e}", rec.id, f.name));
+                notes.push(format!("附件「{}」发送失败（{e}）", f.name));
+            }
+        }
+        if !notes.is_empty() {
+            let summary = notes.join("；");
+            rec.error = Some(match rec.error.take() {
+                Some(prev) => format!("{prev}；{summary}"),
+                None => summary.clone(),
+            });
+            let _ = t.reply(&rec.trigger_message_id, &format!("【附件提示】{summary}")).await;
+            if let Err(e) = self.deps.runner.store.update_run(rec) {
+                log(format!("更新运行记录失败：{e}"));
+            }
+            self.deps.events.run_updated(RunUpdatedEvent { run: rec.clone() });
+        }
     }
 
     /// 回复到触发消息下，记下回复的 message_id（续聊用）后落库并通知界面。

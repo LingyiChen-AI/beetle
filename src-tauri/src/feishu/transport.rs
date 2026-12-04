@@ -98,6 +98,58 @@ struct ReactionData {
     reaction_id: String,
 }
 
+#[derive(Deserialize)]
+struct UploadFileResponse {
+    code: i64,
+    data: Option<UploadFileData>,
+}
+
+#[derive(Deserialize)]
+struct UploadFileData {
+    file_key: String,
+}
+
+/// 按扩展名映射到飞书 `im/v1/files` 接受的 `file_type`。
+pub(crate) fn feishu_file_type(file_name: &str) -> &'static str {
+    let ext = std::path::Path::new(file_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("xls" | "xlsx") => "xls",
+        Some("doc" | "docx") => "doc",
+        Some("ppt" | "pptx") => "ppt",
+        Some("pdf") => "pdf",
+        Some("mp4") => "mp4",
+        Some("opus") => "opus",
+        _ => "stream",
+    }
+}
+
+/// 构造 `POST /open-apis/im/v1/files` 的 `multipart/form-data` 请求体（零额外依赖）。
+pub(crate) fn build_multipart_file(boundary: &str, file_type: &str, file_name: &str, bytes: &[u8]) -> Vec<u8> {
+    let safe_name = file_name.replace(['\r', '\n', '"'], "_");
+    let mut out = Vec::with_capacity(bytes.len() + 512);
+    out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    out.extend_from_slice(b"Content-Disposition: form-data; name=\"file_type\"\r\n\r\n");
+    out.extend_from_slice(file_type.as_bytes());
+    out.extend_from_slice(b"\r\n");
+
+    out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    out.extend_from_slice(b"Content-Disposition: form-data; name=\"file_name\"\r\n\r\n");
+    out.extend_from_slice(safe_name.as_bytes());
+    out.extend_from_slice(b"\r\n");
+
+    out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    out.extend_from_slice(
+        format!("Content-Disposition: form-data; name=\"file\"; filename=\"{safe_name}\"\r\n").as_bytes(),
+    );
+    out.extend_from_slice(b"Content-Type: application/octet-stream\r\n\r\n");
+    out.extend_from_slice(bytes);
+    out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    out
+}
+
 fn valid_message_id(id: &str) -> bool {
     !id.is_empty()
         && id
@@ -272,9 +324,73 @@ impl Client {
     }
 
     /// 用消息卡片回复（`msg_type: interactive`，content 是卡片 JSON 的字符串），返回新消息的 message_id。
-    /// 卡片内容由调用方生成（见 `review_card::render`，蓝色标题头）。
+    /// 卡片内容由调用方生成（见 `review_card::render` 或通用 Markdown 卡片）。
     pub async fn reply_card(&self, message_id: &str, card: &serde_json::Value) -> Result<Option<String>, String> {
         self.reply_content(message_id, "interactive", card.clone())
+            .await
+    }
+
+    /// 上传文件到飞书并返回 `file_key`（需应用开启 `im:resource` 权限）。
+    pub async fn upload_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, String> {
+        if file_name.trim().is_empty() {
+            return Err("文件名不能为空".into());
+        }
+        if bytes.is_empty() {
+            return Err("文件内容为空".into());
+        }
+        let api = &self.api;
+        let url = format!("{api}/open-apis/im/v1/files");
+        let boundary = format!("----BeetleBoundary{}", uuid::Uuid::new_v4().simple());
+        let file_type = feishu_file_type(file_name);
+        let payload = build_multipart_file(&boundary, file_type, file_name, bytes);
+        let content_type = format!("multipart/form-data; boundary={boundary}");
+
+        let token = self.tenant_token().await?;
+        let mut response: UploadFileResponse = request_json(
+            self.http()?
+                .post(&url)
+                .timeout(Duration::from_secs(60))
+                .bearer_auth(&token)
+                .header(reqwest::header::CONTENT_TYPE, &content_type)
+                .body(payload.clone()),
+            "上传飞书文件",
+        )
+        .await?;
+
+        if matches!(response.code, 99991663 | 99991664 | 99991668) {
+            let mut cache = self.token.lock().await;
+            if cache.as_ref().is_some_and(|cached| cached.value == token) {
+                *cache = None;
+            }
+            drop(cache);
+            let fresh = self.tenant_token().await?;
+            response = request_json(
+                self.http()?
+                    .post(&url)
+                    .timeout(Duration::from_secs(60))
+                    .bearer_auth(fresh)
+                    .header(reqwest::header::CONTENT_TYPE, &content_type)
+                    .body(payload),
+                "上传飞书文件",
+            )
+            .await?;
+        }
+
+        check_code(response.code, "上传飞书文件")?;
+        response
+            .data
+            .map(|d| d.file_key)
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| "飞书未返回 file_key".to_string())
+    }
+
+    /// 上传并用文件消息回复（`msg_type: file`），返回新消息的 message_id。
+    pub async fn reply_file(&self, message_id: &str, file_name: &str, bytes: &[u8]) -> Result<Option<String>, String> {
+        if !valid_message_id(message_id) {
+            return Err("消息 ID 不合法".into());
+        }
+        let file_key = self.upload_file(file_name, bytes).await?;
+        self.reply_content(message_id, "file", json!({ "file_key": file_key }))
             .await
     }
 
@@ -1245,5 +1361,25 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(m.text, "[消息]");
+    }
+
+    #[test]
+    fn feishu_file_type_maps_extensions() {
+        assert_eq!(feishu_file_type("sales.xlsx"), "xls");
+        assert_eq!(feishu_file_type("report.XLS"), "xls");
+        assert_eq!(feishu_file_type("spec.pdf"), "pdf");
+        assert_eq!(feishu_file_type("doc.docx"), "doc");
+        assert_eq!(feishu_file_type("deck.pptx"), "ppt");
+        assert_eq!(feishu_file_type("export.csv"), "stream");
+        assert_eq!(feishu_file_type("noext"), "stream");
+    }
+
+    #[test]
+    fn multipart_file_body_contains_fields_and_bytes() {
+        let body = build_multipart_file("B1", "xls", "11月销售.xlsx", b"PK\x03\x04");
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("--B1\r\nContent-Disposition: form-data; name=\"file_type\"\r\n\r\nxls\r\n"));
+        assert!(text.contains("name=\"file_name\"\r\n\r\n11月销售.xlsx\r\n"));
+        assert!(text.contains("name=\"file\"; filename=\"11月销售.xlsx\"\r\nContent-Type: application/octet-stream\r\n\r\nPK\x03\x04\r\n--B1--\r\n"));
     }
 }

@@ -35,6 +35,10 @@ struct FakeTransport {
     cards: Mutex<Vec<(String, serde_json::Value)>>,
     /// 为 true 时卡片回复失败（文本回复不受影响）。
     fail_card: AtomicBool,
+    /// 发出的文件附件：(回复的消息 id, 文件名, 字节内容)。
+    files: Mutex<Vec<(String, String, Vec<u8>)>>,
+    /// 为 true 时文件回复失败。
+    fail_file: AtomicBool,
 }
 
 impl FakeTransport {
@@ -50,6 +54,8 @@ impl FakeTransport {
             fail_reply: AtomicBool::new(false),
             cards: Mutex::new(Vec::new()),
             fail_card: AtomicBool::new(false),
+            files: Mutex::new(Vec::new()),
+            fail_file: AtomicBool::new(false),
         })
     }
 
@@ -65,10 +71,23 @@ impl FakeTransport {
         self.log.lock().unwrap().clone()
     }
 
-    /// 发到某条消息下的回复文本。
+    /// 发到某条消息下的回复文本（含纯文本回复与 Card 2.0 Markdown 卡片正文）。
     fn replies_to(&self, mid: &str) -> Vec<String> {
         let prefix = format!("reply {mid} ");
-        self.log().iter().filter_map(|l| l.strip_prefix(&prefix).map(String::from)).collect()
+        let mut out: Vec<String> = self
+            .log()
+            .iter()
+            .filter_map(|l| l.strip_prefix(&prefix).map(String::from))
+            .collect();
+        for (m, card) in self.cards.lock().unwrap().iter() {
+            if m == mid
+                && card["schema"].as_str() == Some("2.0")
+                && let Some(content) = card["body"]["elements"][0]["content"].as_str()
+            {
+                out.push(content.to_string());
+            }
+        }
+        out
     }
 }
 
@@ -112,6 +131,11 @@ impl Transport for FakeTransport {
 
     fn reply_card<'a>(&'a self, message_id: &'a str, card: &'a serde_json::Value) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async move {
+            if let Some(content) = card["body"]["elements"][0]["content"].as_str()
+                && self.panic_on_reply.lock().unwrap().as_deref() == Some(content)
+            {
+                panic!("测试注入：回复时异常");
+            }
             if self.fail_reply.load(Ordering::SeqCst) || self.fail_card.load(Ordering::SeqCst) {
                 self.log.lock().unwrap().push(format!("card-failed {message_id}"));
                 return Err("卡片发送失败".to_string());
@@ -121,6 +145,19 @@ impl Transport for FakeTransport {
             self.cards.lock().unwrap().push((message_id.to_string(), card.clone()));
             let n = self.replies.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(Some(format!("om_reply_{n}")))
+        })
+    }
+
+    fn reply_file<'a>(&'a self, message_id: &'a str, file_name: &'a str, bytes: &'a [u8]) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            if self.fail_file.load(Ordering::SeqCst) {
+                self.log.lock().unwrap().push(format!("file-failed {message_id} {file_name}"));
+                return Err("缺少 im:resource 权限".to_string());
+            }
+            self.log.lock().unwrap().push(format!("file {message_id} {file_name}"));
+            self.files.lock().unwrap().push((message_id.to_string(), file_name.to_string(), bytes.to_vec()));
+            let n = self.replies.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(Some(format!("om_file_{n}")))
         })
     }
 
@@ -1185,4 +1222,47 @@ async fn failed_review_releases_pr_for_immediate_retry() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     t.msg(pr_message("om_2", REVIEW_PR));
     until("重贴后重新运行", || h.run_for("om_2").is_some()).await;
+}
+
+/// 普通机器人成功回复走飞书 Card 2.0 Markdown 卡片；卡片发送失败时自动退回纯文本。
+#[tokio::test]
+async fn normal_reply_uses_markdown_card_and_falls_back_on_failure() {
+    let h = harness_with(
+        cfg_with(vec![bot("b1", vec![group("oc_1", Trigger::All)])]),
+        |dir| Some(fake_agent::make(dir, Mode::Replay { fixture: &fixture_path("claude-ok.jsonl"), code: 0 })),
+        FakeLark::default(),
+    );
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_1", "ou_owner"));
+    until("发出 Card 2.0 卡片", || !t.cards.lock().unwrap().is_empty()).await;
+    let (_, card) = t.cards.lock().unwrap()[0].clone();
+    assert_eq!(card["schema"], "2.0");
+    assert_eq!(card["body"]["elements"][0]["tag"], "markdown");
+    assert!(card["body"]["elements"][0]["content"].as_str().unwrap_or("").contains("OK"));
+
+    // 卡片失败时退回纯文本，不丢消息
+    t.fail_card.store(true, Ordering::SeqCst);
+    t.msg(msg("om_2", "oc_1", "ou_owner"));
+    until("退回纯文本回复", || !t.replies_to("om_2").is_empty()).await;
+    assert!(t.log().iter().any(|l| l.starts_with("card-failed om_2")));
+    assert!(t.log().iter().any(|l| l.starts_with("reply om_2 ") && l.contains("OK")));
+}
+
+/// 待发附件目录的清理与读取单元测试。
+#[test]
+fn reply_files_take_filters_and_cleans_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("r1.files");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("11月销售.xlsx"), b"xlsx-bytes").unwrap();
+    std::fs::write(dir.join(".hidden.csv"), b"skip").unwrap();
+    std::fs::write(dir.join("empty.csv"), b"").unwrap();
+    std::fs::create_dir_all(dir.join("subdir")).unwrap();
+    let (files, notes) = crate::workspace::take_reply_files(&dir);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "11月销售.xlsx");
+    assert_eq!(files[0].bytes, b"xlsx-bytes");
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("empty.csv"));
+    assert!(!dir.exists(), "读取后应自动清理附件目录");
 }

@@ -298,7 +298,7 @@ fn deny_section(deny: &[String]) -> String {
 /// `projects` / `dbs` 按本次可查的项目（`Group::scope`）生成：本群常用项目在前，开了「全部项目」时含全部项目；
 /// `dbs` 是这些项目关联的数据源（数组，见 `runtime_dbs`），每个项目的 `dbs` 也展开成同样的对象数组。
 /// `preferred_projects` 是本群常用项目，`all_projects` 表示由 AI 按问题自行定位项目。
-fn runtime_value(cfg: &AppConfig, group: &Group, trigger: &TriggerInfo) -> Value {
+fn runtime_value(cfg: &AppConfig, group: &Group, trigger: &TriggerInfo, reply_files_dir: &Path) -> Value {
     let mut projects = serde_json::Map::new();
     let mut aliases: Vec<&String> = Vec::new();
     let mut preferred: Vec<&String> = Vec::new();
@@ -318,6 +318,7 @@ fn runtime_value(cfg: &AppConfig, group: &Group, trigger: &TriggerInfo) -> Value
         "code_root": fwd(&cfg.code_cache_dir()),
         "review_state_dir": fwd(&crate::review_card::state_root()),
         "meegle_index_dir": fwd(&meegle_index_dir()),
+        "reply_files_dir": fwd(reply_files_dir),
         "projects": projects,
         "preferred_projects": preferred,
         "all_projects": group.all_projects,
@@ -434,12 +435,88 @@ pub fn prepare(
     prune_runtime(&runtime_dir);
     check_segment("运行 id", &trigger.run_id)?;
     let runtime_json = runtime_dir.join(format!("{}.json", trigger.run_id));
+    let files_dir = reply_files_dir(&runtime_json);
     write_file(
         &runtime_json,
-        &serde_json::to_string_pretty(&runtime_value(cfg, group, trigger))
+        &serde_json::to_string_pretty(&runtime_value(cfg, group, trigger, &files_dir))
             .map_err(|e| format!("序列化运行时配置失败：{e}"))?,
     )?;
     Ok(PreparedWorkspace { dir, runtime_json })
+}
+
+/// 单次运行最多自动回复的附件数。
+pub const MAX_REPLY_FILES: usize = 5;
+/// 单个附件大小上限（20 MB；飞书接口上限 30 MB，留余量）。
+pub const MAX_REPLY_FILE_BYTES: u64 = 20 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// 本次运行的待发附件目录：与 `<run_id>.json` 同级，同群并发互不干扰。
+pub fn reply_files_dir(runtime_json: &Path) -> PathBuf {
+    runtime_json.with_extension("files")
+}
+
+/// 按 bot_id / group_slug / run_id 定位本次运行的待发附件目录。
+pub fn reply_files_dir_for(bot_id: &str, group_slug: &str, run_id: &str) -> PathBuf {
+    paths::workspaces_dir()
+        .join(bot_id)
+        .join(group_slug)
+        .join(RUNTIME_DIR)
+        .join(format!("{run_id}.files"))
+}
+
+/// 取出本次运行写入的待发附件并清理目录；同时返回被跳过文件的提示（如超大小或超数量）。
+pub fn take_reply_files(dir: &Path) -> (Vec<ReplyFile>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut notes = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (files, notes);
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    paths.sort();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()).map(String::from) else {
+            continue;
+        };
+        if name.starts_with('.') || name.ends_with(".tmp") || name.ends_with(".part") {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if meta.len() == 0 {
+            notes.push(format!("附件「{name}」为空，已跳过"));
+            continue;
+        }
+        if meta.len() > MAX_REPLY_FILE_BYTES {
+            notes.push(format!("附件「{name}」超过 20 MB，已跳过"));
+            continue;
+        }
+        if files.len() >= MAX_REPLY_FILES {
+            notes.push(format!("单次最多发送 {MAX_REPLY_FILES} 个附件，「{name}」已跳过"));
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => files.push(ReplyFile { name, bytes }),
+            Err(e) => notes.push(format!("读取附件「{name}」失败：{e}")),
+        }
+    }
+    cleanup_reply_files(dir);
+    (files, notes)
+}
+
+pub fn cleanup_reply_files(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
 }
 /// 飞书项目未关闭工单清单的目录（建单脚本 bp_meegle.py 的 `Ledger` 用来查重，一个空间 + 类型一份）。
 pub fn meegle_index_dir() -> PathBuf {

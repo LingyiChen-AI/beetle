@@ -301,7 +301,7 @@ mod tests {
     fn builtin_bug_hunt_has_no_silence_rule() {
         let t = builtin("bug-hunt").unwrap();
         assert!(!t.contains("整个过程中不要输出任何文字"));
-        assert!(t.contains("【结论】") && t.contains("【修复建议】"));
+        assert!(t.contains("### 结论") && t.contains("### 修复建议"));
         assert!(!t.contains("群主"));
         assert!(!t.contains("{{SCRIPTS}}"));
     }
@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn builtin_qa_has_answer_sections() {
         let t = builtin("qa").unwrap();
-        assert!(t.contains("【回答】") && t.contains("【依据】"));
+        assert!(t.contains("### 回答") && t.contains("### 依据"));
         assert!(builtin("nope").is_none());
     }
 
