@@ -73,6 +73,8 @@ export interface Bot {
   trigger_mode?: TriggerMode;
   /** 指定模型（传给引擎的 --model / -m）；空 = 引擎默认模型。 */
   model?: string | null;
+  /** 群里回复用飞书卡片；默认 false = 普通消息气泡（旧配置没有这个字段）。 */
+  reply_card?: boolean;
 }
 
 export type BotState =
@@ -84,6 +86,8 @@ export interface BotView {
   bot: Bot;
   state: BotState;
   today_runs: number;
+  /** 正在运行 / 排队的会话数（列表里显示成气泡，0 不显示） */
+  active_runs: number;
   /** 连接任务是否还在：异常且为 true = 「连接失败，正在重试」，此时界面给「停止」而不是「启动」。 */
   alive?: boolean;
 }

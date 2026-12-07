@@ -7,7 +7,7 @@ use crate::platform::{paths, proc};
 use crate::skills;
 use crate::store::config::{self, AppConfig, Bot, Group, Project};
 use crate::store::datasource::{Access, DataSource, DbKind};
-use crate::store::runs::{RunRecord, RunStore, StepRecord};
+use crate::store::runs::{RunRecord, RunStatus, RunStore, StepRecord};
 use crate::store::secrets;
 use crate::supervisor::{
     BotState, BotStateEvent, EVENT_BOT_STATE, EVENT_RUN_STEP, EVENT_RUN_UPDATED, EventSink, RunStepEvent, RunUpdatedEvent, Supervisor,
@@ -37,6 +37,8 @@ pub struct BotView {
     pub bot: Bot,
     pub state: BotState,
     pub today_runs: u32,
+    /// 正在运行 / 排队的会话数（列表里显示成气泡，0 不显示）
+    pub active_runs: u32,
     /// 连接任务是否还在：异常状态下为 true 表示「连接失败，正在重试」，界面显示「停止」而不是「启动」。
     pub alive: bool,
 }
@@ -86,6 +88,7 @@ pub fn build_bot_views(
     state_of: &dyn Fn(&str) -> BotState,
     alive_of: &dyn Fn(&str) -> bool,
     today: &HashMap<String, u32>,
+    active: &HashMap<String, u32>,
 ) -> Vec<BotView> {
     cfg.bots
         .iter()
@@ -93,6 +96,7 @@ pub fn build_bot_views(
             bot: b.clone(),
             state: state_of(&b.id),
             today_runs: today.get(&b.id).copied().unwrap_or(0),
+            active_runs: active.get(&b.id).copied().unwrap_or(0),
             alive: alive_of(&b.id),
         })
         .collect()
@@ -102,6 +106,15 @@ pub fn build_bot_views(
 pub fn count_today(records: &[RunRecord], midnight_ms: i64) -> HashMap<String, u32> {
     let mut out: HashMap<String, u32> = HashMap::new();
     for r in records.iter().filter(|r| r.started_at >= midnight_ms) {
+        *out.entry(r.bot_id.clone()).or_default() += 1;
+    }
+    out
+}
+
+/// 统计还在运行 / 排队的会话数，按机器人分组。
+pub fn count_active(records: &[RunRecord]) -> HashMap<String, u32> {
+    let mut out: HashMap<String, u32> = HashMap::new();
+    for r in records.iter().filter(|r| matches!(r.status, RunStatus::Running | RunStatus::Queued)) {
         *out.entry(r.bot_id.clone()).or_default() += 1;
     }
     out
@@ -598,7 +611,8 @@ pub async fn list_bots(state: State<'_, AppState>) -> Result<Vec<BotView>, Strin
         let cfg = config::load()?;
         let recent = store.list_runs(None, TODAY_SCAN_LIMIT)?;
         let today = count_today(&recent, local_midnight_ms());
-        Ok(build_bot_views(&cfg, &|id| supervisor.state(id), &|id| supervisor.is_alive(id), &today))
+        let active = count_active(&recent);
+        Ok(build_bot_views(&cfg, &|id| supervisor.state(id), &|id| supervisor.is_alive(id), &today, &active))
     })
     .await
 }

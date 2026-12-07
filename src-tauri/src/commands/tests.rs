@@ -88,7 +88,7 @@ fn list_bots_view_never_contains_secret() {
     assert_eq!(secrets::app_secret(&id.0).unwrap(), "TOP-SECRET-VALUE-123");
 
     let cfg = config::load().unwrap();
-    let views = build_bot_views(&cfg, &|_| BotState::Stopped, &|_| false, &HashMap::new());
+    let views = build_bot_views(&cfg, &|_| BotState::Stopped, &|_| false, &HashMap::new(), &HashMap::new());
     let json = serde_json::to_string(&views).unwrap();
     assert!(!json.contains("TOP-SECRET-VALUE-123"), "list_bots 返回里出现了密钥：{json}");
     assert!(!json.to_lowercase().contains("secret"), "返回里不该有 secret 字段：{json}");
@@ -102,11 +102,13 @@ fn bot_view_carries_state_and_today_runs() {
     cfg.bots.push(Bot::new_default("b1", "一号", "cli_a"));
     cfg.bots.push(Bot::new_default("b2", "二号", "cli_b"));
     let today = HashMap::from([("b2".to_string(), 3u32)]);
+    let active = HashMap::from([("b2".to_string(), 2u32)]);
     let views = build_bot_views(
         &cfg,
         &|id| if id == "b1" { BotState::Running } else { BotState::Error("连不上".into()) },
         &|id| id == "b2",
         &today,
+        &active,
     );
     assert_eq!(views[0].state, BotState::Running);
     assert_eq!(views[0].today_runs, 0);
@@ -116,8 +118,25 @@ fn bot_view_carries_state_and_today_runs() {
     assert_eq!(v["state"]["kind"], "error");
     assert_eq!(v["bot"]["id"], "b2");
     assert_eq!(v["today_runs"], 3);
+    assert_eq!(v["active_runs"], 2);
+    assert_eq!(views[0].active_runs, 0);
     assert_eq!(v["alive"], true, "异常但连接任务还在（重试中）");
     assert_eq!(serde_json::to_value(&views[0]).unwrap()["alive"], false);
+}
+
+#[test]
+fn count_active_counts_running_and_queued_per_bot() {
+    let with = |id: &str, bot: &str, st: RunStatus| RunRecord { status: st, ..run_record(id, bot, 0) };
+    let records = vec![
+        with("r1", "b1", RunStatus::Running),
+        with("r2", "b1", RunStatus::Queued),
+        with("r3", "b1", RunStatus::Replied),
+        with("r4", "b2", RunStatus::Failed),
+        with("r5", "b2", RunStatus::Running),
+    ];
+    let n = count_active(&records);
+    assert_eq!(n.get("b1"), Some(&2));
+    assert_eq!(n.get("b2"), Some(&1));
 }
 
 #[test]

@@ -618,6 +618,7 @@ function botViews(): BotView[] {
     bot: structuredClone(b),
     state: states[b.id] ?? { kind: "stopped" },
     today_runs: runs.filter((r) => r.bot_id === b.id && isToday(r.started_at)).length,
+    active_runs: runs.filter((r) => r.bot_id === b.id && (r.status === "running" || r.status === "queued")).length,
     alive: ["running", "connecting"].includes((states[b.id] ?? { kind: "stopped" }).kind),
   }));
 }

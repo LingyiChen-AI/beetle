@@ -1,5 +1,5 @@
 // 240px 机器人列表。
-import { MessageCircleQuestion, Plus, TriangleAlert } from "lucide-react";
+import { LoaderCircle, MessageCircleQuestion, Plus, TriangleAlert } from "lucide-react";
 import { engineLabel, type Bot, type BotView } from "../api";
 import BrandLogo from "./BrandLogo";
 import { BOT_META, type BotKind } from "./common";
@@ -77,6 +77,17 @@ export default function BotList({
                     <span>{engineText(v.bot.engine)}</span>
                   </div>
                 </div>
+                {v.active_runs > 0 && (
+                  <span
+                    className="run-bubble mono"
+                    role="status"
+                    aria-label={`${v.active_runs} 个会话正在运行`}
+                    title={`${v.active_runs} 个会话正在运行 / 排队`}
+                  >
+                    <LoaderCircle className="spin" aria-hidden />
+                    {v.active_runs}
+                  </span>
+                )}
                 <div style={{ textAlign: "right" }}>
                   <div className="mono" style={{ fontWeight: 600, fontSize: 13, color: v.today_runs ? undefined : "var(--dim)" }}>
                     {v.today_runs}

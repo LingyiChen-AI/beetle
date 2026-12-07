@@ -977,7 +977,11 @@ impl Inner {
         let files_dir = crate::workspace::reply_files_dir_for(&bot.id, &group.slug, &job.run_id);
         let text = lock(&self.throttle).reply(&bot.id, &outcome, bot.engine, bot.timeout_minutes);
         if matches!(outcome, runner::Outcome::Replied(_)) {
-            self.reply_markdown_and_record(&t, &mut rec, &text).await;
+            if bot.reply_card {
+                self.reply_markdown_and_record(&t, &mut rec, &text).await;
+            } else {
+                self.reply_and_record(&t, &mut rec, &text).await;
+            }
             self.send_reply_files(&t, &mut rec, &files_dir).await;
         } else {
             crate::workspace::cleanup_reply_files(&files_dir);

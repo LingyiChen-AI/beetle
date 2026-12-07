@@ -1224,11 +1224,26 @@ async fn failed_review_releases_pr_for_immediate_retry() {
     until("重贴后重新运行", || h.run_for("om_2").is_some()).await;
 }
 
-/// 普通机器人成功回复走飞书 Card 2.0 Markdown 卡片；卡片发送失败时自动退回纯文本。
+/// 默认（没勾「卡片回复」）用普通消息气泡回复，不发卡片。
+#[tokio::test]
+async fn normal_reply_defaults_to_plain_message() {
+    let h = harness_with(
+        cfg_with(vec![bot("b1", vec![group("oc_1", Trigger::All)])]),
+        |dir| Some(fake_agent::make(dir, Mode::Replay { fixture: &fixture_path("claude-ok.jsonl"), code: 0 })),
+        FakeLark::default(),
+    );
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_1", "ou_owner"));
+    until("普通消息回复", || !t.replies_to("om_1").is_empty()).await;
+    assert!(t.cards.lock().unwrap().is_empty(), "默认不发卡片");
+    assert!(t.log().iter().any(|l| l.starts_with("reply om_1 ") && l.contains("OK")));
+}
+
+/// 勾了「卡片回复」：成功回复走飞书 Card 2.0 Markdown 卡片；卡片发送失败时自动退回纯文本。
 #[tokio::test]
 async fn normal_reply_uses_markdown_card_and_falls_back_on_failure() {
     let h = harness_with(
-        cfg_with(vec![bot("b1", vec![group("oc_1", Trigger::All)])]),
+        cfg_with(vec![Bot { reply_card: true, ..bot("b1", vec![group("oc_1", Trigger::All)]) }]),
         |dir| Some(fake_agent::make(dir, Mode::Replay { fixture: &fixture_path("claude-ok.jsonl"), code: 0 })),
         FakeLark::default(),
     );

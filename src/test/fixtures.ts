@@ -22,10 +22,12 @@ export const view = (
   state: BotView["state"] = { kind: "stopped" },
   today_runs = 0,
   alive = state.kind === "running" || state.kind === "connecting",
+  active_runs = 0,
 ): BotView => ({
   bot: bot(over),
   state,
   today_runs,
+  active_runs,
   alive,
 });
 

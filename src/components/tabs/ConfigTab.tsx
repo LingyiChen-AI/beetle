@@ -12,6 +12,12 @@ export const TRIGGER_MODES: [TriggerMode, string][] = [
   ["both", "两者都可"],
 ];
 
+/** 回复格式：[是否用卡片, 文案]；默认普通气泡。 */
+export const REPLY_FORMATS: [boolean, string][] = [
+  [false, "普通气泡"],
+  [true, "卡片"],
+];
+
 /**
  * 模型下拉的选项：第一项「默认」（不指定），其后是实时取到的模型。后端给的显示名形如「名称 · 说明」，
  * 拆成选项标题和说明，说明末尾带上模型 ID。已保存的模型不在列表里（还在加载、换了账号）时也保留一项，免得显示成空。
@@ -111,6 +117,7 @@ export default function ConfigTab({
           concurrency: form.concurrency,
           app_id: form.app_id,
           trigger_mode: form.trigger_mode ?? "mention",
+          reply_card: !!form.reply_card,
           extra_deny,
         },
         secret.trim() || null,
@@ -253,6 +260,25 @@ export default function ConfigTab({
                 )}
               </div>
             )}
+          </div>
+          <div>
+            <span className="lbl">回复格式</span>
+            <div className="seg" role="radiogroup" aria-label="回复格式">
+              {REPLY_FORMATS.map(([card, t]) => {
+                const on = !!form.reply_card === card;
+                return (
+                  <button key={t} type="button" role="radio" aria-checked={on} className={on ? "on" : ""} onClick={() => set("reply_card", card)}>
+                    {t}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 5 }}>
+              {form.reply_card
+                ? "用飞书卡片回复，标题、表格、代码块排版更好；卡片发送失败会自动改发普通消息"
+                : "用普通消息回复（和以前一样）"}
+              {form.template === "code-review" && "；代码审查机器人始终用审查卡片，不受这里影响"}
+            </div>
           </div>
           <div className="grid grid-cols-2" style={{ gap: 10 }}>
             <div>
