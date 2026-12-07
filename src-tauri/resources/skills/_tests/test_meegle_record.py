@@ -185,6 +185,37 @@ def test_unauthed_cli_error_maps_to_exit_3(monkeypatch):
         raise AssertionError("应该报未登录")
 
 
+def _proc(code, out=b"", err=b""):
+    return type("P", (), {"returncode": code, "stdout": out, "stderr": err})()
+
+
+def test_unknown_command_refreshes_login_and_retries(monkeypatch):
+    calls = []
+
+    def run(cmd, **k):
+        calls.append(cmd[1:])
+        if cmd[1:] == ["user", "me"]:
+            return _proc(1, err=b'Error: unknown command "user" for "meegle"')
+        return _proc(0, out=b'{"authenticated": true}' if cmd[1] == "auth" else b'{"user_key": "u1"}')
+
+    monkeypatch.setattr(bm, "meegle_cmd", lambda: ["meegle"])
+    monkeypatch.setattr(bm.subprocess, "run", run)
+    assert bm.run_cli(["user", "me"]) == {"user_key": "u1"}
+    assert calls == [["user", "me"], ["auth", "status"], ["user", "me", "--refresh"]]
+
+
+def test_unknown_command_after_retry_is_login_error(monkeypatch):
+    monkeypatch.setattr(bm, "meegle_cmd", lambda: ["meegle"])
+    monkeypatch.setattr(bm.subprocess, "run",
+                        lambda cmd, **k: _proc(0, out=b"{}") if cmd[1] == "auth" else _proc(1, err=b'unknown command "workitem" for "meegle"'))
+    try:
+        bm.run_cli(["workitem", "create"])
+    except bm.MeegleError as e:
+        assert e.code == 3 and "去登录" in str(e)
+    else:
+        raise AssertionError("应该报登录过期")
+
+
 AI_CFG = {**CFG, "fields": [{"field_key": "template", "value": "t1", "label": "用户反馈缺陷"}],
           "ai_fields": [
               {"field_key": "priority", "field_name": "优先级", "field_type": "select",

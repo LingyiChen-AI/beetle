@@ -82,17 +82,31 @@ def _looks_unauthed(text):
     return any(k in t for k in ("not logged", "unauthenticated", "auth login", "token expired"))
 
 
+def _exec(base, args):
+    try:
+        p = subprocess.run([*base, *args], capture_output=True, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise MeegleError(f"飞书项目 CLI 超过 {TIMEOUT} 秒没有返回", EXIT_API)
+    return p, (p.stdout or b"").decode("utf-8", "replace"), (p.stderr or b"").decode("utf-8", "replace")
+
+
+def _unknown_command(text):
+    return "unknown command" in text.lower()
+
+
 def run_cli(args):
     """执行 meegle 子命令，返回解析后的 JSON。"""
     base = meegle_cmd()
     if not base:
         raise MeegleError("没有安装飞书项目 CLI（meegle）：请在客户端「环境检测」里安装并登录", EXIT_NO_AUTH)
-    try:
-        p = subprocess.run([*base, *args], capture_output=True, timeout=TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise MeegleError(f"飞书项目 CLI 超过 {TIMEOUT} 秒没有返回", EXIT_API)
-    out = (p.stdout or b"").decode("utf-8", "replace")
-    err = (p.stderr or b"").decode("utf-8", "replace")
+    p, out, err = _exec(base, args)
+    if p.returncode != 0 and _unknown_command(err + out) and args[:1] != ["auth"]:
+        # 登录 token 过期时 meegle 只加载基础命令，workitem 等会报 unknown command 而不是「未登录」：
+        # 先用 auth status 刷新登录，再强制重新拉命令列表重试一次
+        _exec(base, ["auth", "status"])
+        p, out, err = _exec(base, [*args, "--refresh"])
+        if p.returncode != 0 and _unknown_command(err + out):
+            raise MeegleError("飞书项目 CLI 登录已过期（命令列表加载不出来）：请在客户端「环境检测」里点「去登录」", EXIT_NO_AUTH)
     if p.returncode != 0:
         msg = _error_line(err.strip() or out.strip())
         if _looks_unauthed(msg):
