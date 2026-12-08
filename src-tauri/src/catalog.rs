@@ -286,6 +286,7 @@ pub fn runtime_value(cfg: &AppConfig) -> Value {
         "code_root": fwd(&standalone_code_root()),
         "review_state_dir": fwd(&crate::review_card::state_root()),
         "meegle_index_dir": fwd(&workspace::meegle_index_dir()),
+        "bitable_index_dir": fwd(&crate::bitable::index_dir()),
         "projects": projects,
         "dbs": workspace::runtime_dbs(cfg, cfg.dbs.keys()),
     })
@@ -566,7 +567,7 @@ mod tests {
             }
             let r = rt(&dst);
             assert_eq!(r["projects"]["demo"]["repo"], "git@gitee.com:a/demo.git");
-            assert_eq!(r["projects"]["demo"]["record"], json!({"issue": true, "feishu_doc": true, "meegle": false, "feishu_task": false}));
+            assert_eq!(r["projects"]["demo"]["record"], json!({"issue": true, "feishu_doc": true, "meegle": false, "feishu_task": false, "bitable": false}));
             assert_eq!(r["projects"]["demo"]["dbs"][0]["alias"], "demo_config");
             assert_eq!(r["dbs"][0], json!({"alias": "demo_config", "kind": "mysql", "description": "", "access": "skill",
                                            "skill": "my-sql-skill", "database": "demo_config", "note": ""}));

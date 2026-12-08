@@ -228,6 +228,40 @@ pub fn record_desc(p: &Project) -> String {
         }
         v.push(if extra.is_empty() { "建飞书任务".to_string() } else { format!("建飞书任务（{}）", extra.join("，")) });
     }
+    if p.record.bitable {
+        v.push(match p.bitable.as_ref().filter(|b| !b.columns.is_empty()) {
+            Some(b) => {
+                let judge: Vec<String> = b
+                    .columns
+                    .iter()
+                    .filter(|c| c.source == "ai")
+                    .map(|c| {
+                        let mut s = c.field_name.clone();
+                        if !c.options.is_empty() {
+                            s += &format!("（{}{}）", c.options.join("/"), if c.multiple { "，可多选" } else { "" });
+                        } else if !c.users.is_empty() {
+                            s += &format!("（候选：{}）", c.users.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join("、"));
+                        }
+                        if !c.hint.trim().is_empty() {
+                            s += &format!("[{}]", one_line(c.hint.trim()));
+                        }
+                        s
+                    })
+                    .collect();
+                let name = if b.table_name.is_empty() { "第一次记录时自动建表" } else { &b.table_name };
+                let mut extra = String::new();
+                if !judge.is_empty() {
+                    extra += &format!("；写入时按问题判断：{}", judge.join("、"));
+                }
+                let linked: Vec<&str> = b.columns.iter().filter(|c| c.source.starts_with("meegle.")).map(|c| c.field_name.as_str()).collect();
+                if !linked.is_empty() {
+                    extra += &format!("；{} 同飞书项目工单（不用判断，先建工单再写表）", linked.join("、"));
+                }
+                format!("写飞书多维表格（{name}{extra}）")
+            }
+            None => "写飞书多维表格（但还没配字段，无法写）".to_string(),
+        });
+    }
     if p.record.feishu_doc {
         v.push("写飞书文档".to_string());
     }
@@ -471,6 +505,31 @@ mod tests {
         let mut q = Project::new("git@x:a/b.git", "release/*", "AGENTS.md", "x", vec![]);
         q.record.issue = true;
         assert!(record_desc(&q).contains("无法建"));
+    }
+
+    #[test]
+    fn record_desc_bitable_lists_ai_columns() {
+        use crate::store::config::{BitableColumn, BitableTarget, BitableUser};
+        let mut p = Project::new("git@x:a/b.git", "release/*", "AGENTS.md", "x", vec![]);
+        p.record = crate::store::config::RecordOpts { issue: false, feishu_doc: false, meegle: false, feishu_task: false, bitable: true };
+        assert_eq!(record_desc(&p), "写飞书多维表格（但还没配字段，无法写）");
+        p.bitable = Some(BitableTarget {
+            table_name: "缺陷记录".into(),
+            columns: vec![
+                BitableColumn { field_name: "标题".into(), source: "report.title".into(), ..Default::default() },
+                BitableColumn { field_name: "优先级".into(), source: "ai".into(), options: vec!["P0".into(), "P1".into()], hint: "按影响面".into(), ..Default::default() },
+                BitableColumn {
+                    field_name: "处理人".into(),
+                    source: "ai".into(),
+                    users: vec![BitableUser { open_id: "ou_1".into(), name: "张三".into() }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert_eq!(record_desc(&p), "写飞书多维表格（缺陷记录；写入时按问题判断：优先级（P0/P1）[按影响面]、处理人（候选：张三））");
+        p.bitable.as_mut().unwrap().columns[1].source = "meegle.field:优先级".into();
+        assert_eq!(record_desc(&p), "写飞书多维表格（缺陷记录；写入时按问题判断：处理人（候选：张三）；优先级 同飞书项目工单（不用判断，先建工单再写表））");
     }
 
     #[test]

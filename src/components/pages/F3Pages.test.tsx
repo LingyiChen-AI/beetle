@@ -60,11 +60,12 @@ describe("项目页", () => {
         rules_file: "AGENTS.md",
         description: "",
         dbs: ["demo_config"],
-        record: { issue: true, feishu_doc: true, meegle: false, feishu_task: false },
+        record: { issue: true, feishu_doc: true, meegle: false, feishu_task: false, bitable: false },
         issue_repo: null,
         token_env: null,
         meegle: null,
         feishu_task: null,
+        bitable: null,
         record_rule: null,
       },
     });
@@ -105,7 +106,7 @@ describe("项目页", () => {
         rules_file: "AGENTS.md",
         description: "示例后台",
         dbs: ["demo_config"],
-        record: { issue: true, feishu_doc: false, meegle: false, feishu_task: false },
+        record: { issue: true, feishu_doc: false, meegle: false, feishu_task: false, bitable: false },
         issue_repo: "team/issues",
         token_env: "MY_TOKEN",
         record_rule: null,
@@ -886,7 +887,7 @@ describe("项目页：飞书项目工单 / 飞书任务 / 记录规则", () => {
 
     await userEvent.click(within(f).getByRole("button", { name: "保存项目" }));
     const saved = callsOf("save_project")[0] as { project: Record<string, unknown> };
-    expect(saved.project.record).toEqual({ issue: true, feishu_doc: true, meegle: true, feishu_task: true });
+    expect(saved.project.record).toEqual({ issue: true, feishu_doc: true, meegle: true, feishu_task: true, bitable: false });
     expect(saved.project.record_rule).toBe("调研类建飞书任务；bug 建工单");
     expect(saved.project.meegle).toEqual({
       project_key: "pk1",

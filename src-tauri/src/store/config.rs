@@ -170,12 +170,15 @@ pub struct RecordOpts {
     /// 用 lark-cli 以机器人主人的身份建飞书任务（可选放进任务清单、指定负责人）。
     #[serde(default)]
     pub feishu_task: bool,
+    /// 用 lark-cli 以机器人主人的身份往飞书多维表格写一行（每一列写什么在项目里配置）。
+    #[serde(default)]
+    pub bitable: bool,
 }
 
 impl RecordOpts {
     /// 没配置过时的默认值：仓库在 gitee.com / github.com 就建 issue；写飞书文档保持旧行为，默认开。
     pub fn default_for(repo: &str) -> Self {
-        RecordOpts { issue: crate::issue::platform_of(repo).is_some(), feishu_doc: true, meegle: false, feishu_task: false }
+        RecordOpts { issue: crate::issue::platform_of(repo).is_some(), feishu_doc: true, meegle: false, feishu_task: false, bitable: false }
     }
 }
 
@@ -197,6 +200,8 @@ pub struct Project {
     pub meegle: Option<MeegleTarget>,
     /// 飞书任务配置；`record.feishu_task` 为 true 时用，None = 默认（不进清单、不指定负责人）。
     pub feishu_task: Option<FeishuTaskTarget>,
+    /// 飞书多维表格配置；`record.bitable` 为 true 时用。
+    pub bitable: Option<BitableTarget>,
     /// 记录规则（自然语言）：勾了多种记录方式时，按问题类型挑着执行，如「调研类建飞书任务；bug 建 issue 和飞书项目工单再写文档」。
     /// None = 勾选的方式全部执行。
     pub record_rule: Option<String>,
@@ -340,6 +345,56 @@ pub struct FeishuTaskTarget {
     pub due_days: u32,
 }
 
+/// 飞书多维表格记录配置：项目页只配「记录哪些字段」；表格由技能脚本在第一次记录问题时自动新建（和群的飞书文档一样），
+/// 之后一直写这张表，字段配置改了（加了列）下次写入时自动补上。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BitableTarget {
+    /// 自动新建时的表格名称；空 = 「<项目名> 问题记录」
+    #[serde(default)]
+    pub table_name: String,
+    /// 要记录的字段（表格的列），第一列 / 「标题」列作为主列
+    #[serde(default)]
+    pub columns: Vec<BitableColumn>,
+    /// 查重：「标题」列已有同名记录时不新增，只更新出现次数、最近出现时间这类列
+    #[serde(default)]
+    pub dedup: bool,
+}
+
+/// 一个字段（表格的一列）和它的来源。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BitableColumn {
+    pub field_name: String,
+    /// 列类型：text / number / select / datetime / user / checkbox
+    #[serde(default)]
+    pub field_type: String,
+    /// 单选 / 人员列是否允许多个
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
+    /// 来源 key，如 `report.title`、`msg.asker`、`ai`、`fixed`（完整列表见技能脚本 `bp_bitable.SOURCES`）；空 = 只建列不写
+    #[serde(default)]
+    pub source: String,
+    /// 固定值（`fixed`）：文本 / 数字 / 选项名（多选用「、」隔开）/ true、false
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+    /// 单选 / 多选列的选项
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// 人员列：`fixed` 时是固定的人，`ai` 时是候选人
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<BitableUser>,
+    /// AI 判断时的说明（如「按影响面判断 P0～P3」）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BitableUser {
+    /// lark-cli 应用下的 open_id
+    pub open_id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
 /// 反序列化用：`record` 的默认值依赖 `repo`，serde 的字段默认值做不到，先读成这个再转换。
 #[derive(Deserialize)]
 struct ProjectRaw {
@@ -359,6 +414,8 @@ struct ProjectRaw {
     #[serde(default)]
     feishu_task: Option<FeishuTaskTarget>,
     #[serde(default)]
+    bitable: Option<BitableTarget>,
+    #[serde(default)]
     record_rule: Option<String>,
 }
 
@@ -376,6 +433,7 @@ impl From<ProjectRaw> for Project {
             token_env: blank_none(r.token_env),
             meegle: r.meegle.filter(|m| !m.project_key.trim().is_empty()),
             feishu_task: r.feishu_task,
+            bitable: r.bitable,
             record_rule: blank_none(r.record_rule),
         }
     }
@@ -402,6 +460,7 @@ impl Project {
             token_env: None,
             meegle: None,
             feishu_task: None,
+            bitable: None,
             record_rule: None,
         }
     }
@@ -426,6 +485,7 @@ impl Project {
             "token_env": self.token_env,
             "meegle": self.meegle,
             "feishu_task": self.feishu_task,
+            "bitable": self.bitable,
             "record_rule": self.record_rule,
         })
     }
@@ -766,10 +826,10 @@ mod tests {
             .unwrap()
         };
         let gitee = old("git@gitee.com:a/demo.git");
-        assert_eq!(gitee.record, RecordOpts { issue: true, feishu_doc: true, meegle: false, feishu_task: false });
+        assert_eq!(gitee.record, RecordOpts { issue: true, feishu_doc: true, meegle: false, feishu_task: false, bitable: false });
         assert_eq!((gitee.issue_repo.clone(), gitee.token_env.clone()), (None, None));
-        assert_eq!(old("https://github.com/a/b").record, RecordOpts { issue: true, feishu_doc: true, meegle: false, feishu_task: false });
-        assert_eq!(old("git@x:a/demo.git").record, RecordOpts { issue: false, feishu_doc: true, meegle: false, feishu_task: false });
+        assert_eq!(old("https://github.com/a/b").record, RecordOpts { issue: true, feishu_doc: true, meegle: false, feishu_task: false, bitable: false });
+        assert_eq!(old("git@x:a/demo.git").record, RecordOpts { issue: false, feishu_doc: true, meegle: false, feishu_task: false, bitable: false });
 
         // 显式配置优先于推断；空白的 issue_repo / token_env 当没填
         let p: Project = serde_json::from_value(serde_json::json!({
@@ -777,11 +837,11 @@ mod tests {
             "record": {"issue": false, "feishu_doc": false}, "issue_repo": " ", "token_env": "MY_TOKEN"
         }))
         .unwrap();
-        assert_eq!(p.record, RecordOpts { issue: false, feishu_doc: false, meegle: false, feishu_task: false });
+        assert_eq!(p.record, RecordOpts { issue: false, feishu_doc: false, meegle: false, feishu_task: false, bitable: false });
         assert_eq!((p.issue_repo.as_deref(), p.token_env.as_deref()), (None, Some("MY_TOKEN")));
         // 只给了 issue：feishu_doc 默认开
         let partial: RecordOpts = serde_json::from_value(serde_json::json!({"issue": true})).unwrap();
-        assert_eq!(partial, RecordOpts { issue: true, feishu_doc: true, meegle: false, feishu_task: false });
+        assert_eq!(partial, RecordOpts { issue: true, feishu_doc: true, meegle: false, feishu_task: false, bitable: false });
 
         let _home = test_home();
         let mut cfg = AppConfig::default();

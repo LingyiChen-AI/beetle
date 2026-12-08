@@ -61,3 +61,40 @@ def lark_json(args, cwd=None):
     if code != 0:
         raise SystemExit(f"lark-cli {' '.join(args[:2])} 失败 code={code}\n{err[:800]}\n{out[:800]}")
     return json.loads(out)
+
+
+SHARE_KEEP_SECONDS = 2 * 24 * 3600
+
+
+def run_share_path(rt, name):
+    """同一次运行里几个记录脚本之间传值用的文件：<meegle_index_dir>/runs/<触发消息 id>.<name>.json。
+    （如多维表格的「同飞书项目工单」字段读飞书项目脚本这次实际填的值，保证两边一致。）没有触发消息时返回 None。"""
+    root, mid = rt.get("meegle_index_dir"), rt.get("trigger_message_id")
+    if not root or not mid or not all(c.isalnum() or c in "_-" for c in mid):
+        return None
+    return Path(root) / "runs" / f"{mid}.{name}.json"
+
+
+def write_run_share(rt, name, data):
+    import time
+    p = run_share_path(rt, name)
+    if p is None:
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    for old in p.parent.glob("*.json"):  # 顺手清掉两天前的
+        try:
+            if time.time() - old.stat().st_mtime > SHARE_KEEP_SECONDS:
+                old.unlink()
+        except OSError:
+            pass
+
+
+def read_run_share(rt, name):
+    p = run_share_path(rt, name)
+    if p is None or not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None

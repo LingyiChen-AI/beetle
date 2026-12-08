@@ -108,7 +108,7 @@ def run_main(tmp_path, cli, project=None, extra=(), report=REPORT, file=True):
     rep.write_text(report, encoding="utf-8")
     proj = project if project is not None else {"record": {"meegle": True}, "meegle": CFG}
     out, err = io.StringIO(), io.StringIO()
-    rt = {"projects": {"demo": proj}, "meegle_index_dir": str(tmp_path / "idx")}
+    rt = {"projects": {"demo": proj}, "meegle_index_dir": str(tmp_path / "idx"), "trigger_message_id": "om_t1"}
     code = bm.main(["--project", "demo", *(["--file", str(rep)] if file else []), *extra], load_runtime=lambda: rt,
                    client=bm.Client(run=cli), out=out, err=err, now=datetime(2026, 11, 20, 9, 30))
     return code, out.getvalue(), err.getvalue()
@@ -694,3 +694,14 @@ def test_projects_with_same_scope_share_one_ledger(tmp_path):
     b.register()
     m = json.loads((tmp_path / "idx" / "projects.json").read_text(encoding="utf-8"))
     assert m == {"woadmin": a.path.name, "wobackend": a.path.name}
+
+
+def test_records_what_was_filled_for_bitable(tmp_path):
+    """建单后把实际填的字段值、处理人、链接记到本次运行的共享文件，多维表格「同飞书项目工单」的列读它。"""
+    code, out, err = run_main(tmp_path, FakeCli())
+    assert code == 0, err
+    share = json.loads((tmp_path / "idx" / "runs" / "om_t1.meegle.json").read_text(encoding="utf-8"))
+    assert share["action"] == "created"
+    assert share["url"] == "https://project.feishu.cn/bot/issue/detail/7001"
+    assert share["title"] == "售后单重复领取"
+    assert share["fields"], share

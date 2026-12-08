@@ -318,6 +318,7 @@ fn runtime_value(cfg: &AppConfig, group: &Group, trigger: &TriggerInfo, reply_fi
         "code_root": fwd(&cfg.code_cache_dir()),
         "review_state_dir": fwd(&crate::review_card::state_root()),
         "meegle_index_dir": fwd(&meegle_index_dir()),
+        "bitable_index_dir": fwd(&crate::bitable::index_dir()),
         "reply_files_dir": fwd(reply_files_dir),
         "projects": projects,
         "preferred_projects": preferred,
@@ -786,11 +787,12 @@ mod tests {
         assert!(rt.get("requests_dir").is_none() && rt.get("sql_window").is_none(), "sql-window 相关字段已移除");
         assert_eq!(rt["review_state_dir"], paths::data_dir().join("pr-reviews").to_string_lossy().replace('\\', "/"));
         assert_eq!(rt["meegle_index_dir"], paths::data_dir().join("meegle-index").to_string_lossy().replace('\\', "/"));
+        assert_eq!(rt["bitable_index_dir"], paths::data_dir().join("bitable-index").to_string_lossy().replace('\\', "/"));
         let projects = rt["projects"].as_object().unwrap();
         assert_eq!(projects.keys().collect::<Vec<_>>(), ["demo"]);
         assert_eq!(projects["demo"]["repo"], "git@gitee.com:a/demo.git");
         // 记录方式：gitee 仓库默认建 issue + 写飞书文档；issue 仓库与 token 变量名未改时为 null（脚本按默认推断）
-        assert_eq!(projects["demo"]["record"], json!({"issue": true, "feishu_doc": true, "meegle": false, "feishu_task": false}));
+        assert_eq!(projects["demo"]["record"], json!({"issue": true, "feishu_doc": true, "meegle": false, "feishu_task": false, "bitable": false}));
         assert!(projects["demo"]["issue_repo"].is_null() && projects["demo"]["token_env"].is_null());
         assert_eq!(projects["demo"]["rules_file"], "AGENTS.md");
         let dbs = rt["dbs"].as_array().unwrap();
@@ -882,13 +884,13 @@ mod tests {
         let _h = test_home();
         let (mut cfg, bot, group, interp, trig) = fixture();
         let p = cfg.projects.get_mut("demo").unwrap();
-        p.record = crate::store::config::RecordOpts { issue: true, feishu_doc: false, meegle: false, feishu_task: false };
+        p.record = crate::store::config::RecordOpts { issue: true, feishu_doc: false, meegle: false, feishu_task: false, bitable: false };
         p.issue_repo = Some("team/issues".into());
         p.token_env = Some("MY_GITEE_TOKEN".into());
         let ws = prepare(&cfg, &bot, &group, &interp, &trig).unwrap();
         let rt: Value = serde_json::from_str(&read(&ws.runtime_json)).unwrap();
         let demo = &rt["projects"]["demo"];
-        assert_eq!(demo["record"], json!({"issue": true, "feishu_doc": false, "meegle": false, "feishu_task": false}));
+        assert_eq!(demo["record"], json!({"issue": true, "feishu_doc": false, "meegle": false, "feishu_task": false, "bitable": false}));
         assert!(demo["meegle"].is_null() && demo["feishu_task"].is_null() && demo["record_rule"].is_null());
         assert_eq!(demo["issue_repo"], "team/issues");
         assert_eq!(demo["token_env"], "MY_GITEE_TOKEN");

@@ -20,6 +20,7 @@ import { PageHead, useToast } from "../common";
 import { ChipMultiSelect, EmptyState, Modal, ToggleChip, Truncate, useConfirm, type ChipOption } from "../ui";
 import { accessSummary } from "./DataSourcesPage";
 import { MeegleFields, SubCard } from "./MeegleFields";
+import { BitableFields } from "./BitableFields";
 import { TaskFields } from "./TaskFields";
 
 export const emptyProject = (): Project => ({
@@ -28,17 +29,18 @@ export const emptyProject = (): Project => ({
   rules_file: "AGENTS.md",
   description: "",
   dbs: [],
-  record: { issue: false, feishu_doc: true, meegle: false, feishu_task: false },
+  record: { issue: false, feishu_doc: true, meegle: false, feishu_task: false, bitable: false },
   issue_repo: null,
   token_env: null,
   meegle: null,
   feishu_task: null,
+  bitable: null,
   record_rule: null,
 });
 
 const recordOf = (p: Project): RecordOpts => {
   const r = p.record ?? defaultRecord(p.repo);
-  return { ...r, meegle: r.meegle ?? false, feishu_task: r.feishu_task ?? false };
+  return { ...r, meegle: r.meegle ?? false, feishu_task: r.feishu_task ?? false, bitable: r.bitable ?? false };
 };
 
 /** 提交前整理：记录方式补齐，issue 仓库 / token 变量名去空白，空的当没填。 */
@@ -57,6 +59,7 @@ function recordSummary(p: Project): string[] {
   }
   if (r.meegle) out.push(p.meegle?.project_key ? `飞书项目 · ${p.meegle.space_name || p.meegle.project_key} · ${p.meegle.work_item_type_name || p.meegle.work_item_type}` : "飞书项目工单（未选空间）");
   if (r.feishu_task) out.push(p.feishu_task?.tasklist_name ? `飞书任务 · ${p.feishu_task.tasklist_name}` : "飞书任务");
+  if (r.bitable) out.push(p.bitable?.table_name ? `多维表格 · ${p.bitable.table_name}` : "多维表格");
   if (r.feishu_doc) out.push("飞书文档");
   if (p.record_rule?.trim() && out.length > 1) out.push("按记录规则挑选");
   return out;
@@ -111,7 +114,7 @@ function RecordFields({
     onChange({ record: { ...record, [key]: !record[key] } });
     setTok(null);
   };
-  const picked = (["issue", "meegle", "feishu_task", "feishu_doc"] as const).filter((x) => record[x]).length;
+  const picked = (["issue", "meegle", "feishu_task", "bitable", "feishu_doc"] as const).filter((x) => record[x]).length;
   const chip = (key: keyof RecordOpts, label: string) => (
     <ToggleChip on={!!record[key]} onChange={() => toggle(key)}>
       {label}
@@ -124,6 +127,7 @@ function RecordFields({
         {chip("issue", "建 issue")}
         {chip("meegle", "建飞书项目工单")}
         {chip("feishu_task", "建飞书任务")}
+        {chip("bitable", "写多维表格")}
         {chip("feishu_doc", "写飞书文档")}
       </div>
       {picked > 1 && (
@@ -199,6 +203,7 @@ function RecordFields({
       )}
       {record.meegle && <MeegleFields value={p.meegle} k={k} onChange={(meegle) => onChange({ meegle })} />}
       {record.feishu_task && <TaskFields value={p.feishu_task} k={k} onChange={(feishu_task) => onChange({ feishu_task })} />}
+      {record.bitable && <BitableFields value={p.bitable} k={k} meegle={record.meegle ? p.meegle : null} onChange={(bitable) => onChange({ bitable })} />}
     </div>
   );
 }

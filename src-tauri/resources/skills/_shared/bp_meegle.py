@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from bp_common import write_run_share
 from bp_issue import parse_report, IssueError, EXIT_OK, EXIT_USAGE, EXIT_API
 
 EXIT_NO_AUTH = 3
@@ -713,15 +714,21 @@ def build_fields(cfg, title, body, me_key, required, role_ids, given=None, assig
     return fields
 
 
+def _fill_shared(shared, cfg, labels, who, title, url, action):
+    fixed = {(f.get("field_name") or f.get("field_key")): (f.get("label") or str(f.get("value") or "")) for f in cfg.get("fields") or []}
+    shared.update({"fields": {**fixed, **labels}, "assignee": (who or {}).get("name") or "", "title": title, "url": url, "action": action})
+
+
 def detail_url(host, cfg, wid):
     space = cfg.get("simple_name") or cfg["project_key"]
     return f"https://{host}/{space}/{cfg.get('work_item_type') or 'issue'}/detail/{wid}"
 
 
-def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None, notes=None, ledger=None, same_as=None, project=None):
+def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None, notes=None, ledger=None, same_as=None, project=None, shared=None):
     """老单子还开着 → 追加评论；否则新建。返回 ("created" | "commented", url)。
     老单子：AI 指定的 `same_as`，没指定就找清单里同名的（配了标题格式时按最终标题找）；命中后只现查这一张的状态，
-    已关闭就新建一张，描述里注明「复发，原单 …」。新建的单写进清单。"""
+    已关闭就新建一张，描述里注明「复发，原单 …」。新建的单写进清单。
+    `shared`（dict）：填上这次实际用的字段值（字段名 → 选项名）、处理人、标题、链接，给多维表格的「同飞书项目工单」字段用。"""
     pk, wt = cfg["project_key"], cfg.get("work_item_type") or "issue"
     host = client.host()
     labels = {}
@@ -743,6 +750,9 @@ def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None
         st = client.status(pk, wt, target)
         if st and not st["closed"]:
             client.comment(pk, target, f"{body}\n\n---\n再次复现：{stamp}")
+            if shared is not None:
+                who, _ = pick_assignee(cfg, wanted)
+                _fill_shared(shared, cfg, labels, who, st.get("name") or title, detail_url(host, cfg, target), "commented")
             if ledger is not None:
                 try:
                     ledger.touch(target, where, stamp)
@@ -767,6 +777,8 @@ def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None
         notes.append(note)
     fields = build_fields(cfg, title, body, me_key, client.required_fields(pk, wt), client.role_ids(pk, wt), given, who, related)
     wid = client.create(pk, wt, fields)
+    if shared is not None:
+        _fill_shared(shared, cfg, labels, who, title, detail_url(host, cfg, wid), "created")
     if ledger is not None:
         try:
             ledger.add(wid, title, where, project, stamp)
@@ -896,8 +908,13 @@ def main(argv=None, *, load_runtime, client=None, out=None, err=None, now=None):
         title, body = parse_report(text)
         given = parse_field_args(a.field)
         notes = []
+        shared = {}
         action, url = record_work_item(client, cfg, title, body, now=now, given=given, wanted=a.assignee, notes=notes,
-                                       ledger=ledger, same_as=parse_same_as(a.same_as), project=a.project)
+                                       ledger=ledger, same_as=parse_same_as(a.same_as), project=a.project, shared=shared)
+        try:
+            write_run_share(rt, "meegle", shared)
+        except OSError:
+            pass  # 只影响多维表格里「同飞书项目工单」的字段
     except IssueError as e:
         print(f"[失败] {e}", file=err)
         return e.code

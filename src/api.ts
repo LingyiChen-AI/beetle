@@ -102,6 +102,40 @@ export interface RecordOpts {
   meegle?: boolean;
   /** 以机器人主人身份建飞书任务。旧配置没有这个字段。 */
   feishu_task?: boolean;
+  /** 以机器人主人身份往飞书多维表格写一行。旧配置没有这个字段。 */
+  bitable?: boolean;
+}
+
+/** 多维表格的一个字段（表格的一列）和它的来源（config.rs BitableColumn）。 */
+export interface BitableColumn {
+  field_name: string;
+  /** text / number / select / datetime / user / checkbox */
+  field_type: string;
+  multiple?: boolean;
+  /** 来源 key（见 BitableFields.tsx 的 SOURCES）；空 = 只建列不写 */
+  source: string;
+  /** 固定值 */
+  value?: string;
+  /** 单选 / 多选的选项 */
+  options?: string[];
+  /** 人员列：固定的人 / AI 的候选人 */
+  users?: { open_id: string; name: string }[];
+  /** AI 判断说明 */
+  hint?: string;
+}
+/** 多维表格配置（config.rs BitableTarget）：只配字段，表格在第一次记录时自动新建。 */
+export interface BitableTarget {
+  /** 表格名称；空 = 「项目名 问题记录」 */
+  table_name: string;
+  columns: BitableColumn[];
+  dedup: boolean;
+}
+/** 这个项目的表格建好了没有（bitable.rs BitableStatus）。 */
+export interface BitableStatus {
+  created: boolean;
+  url: string;
+  table_name: string;
+  created_at: string;
 }
 
 /** 飞书任务配置（config.rs FeishuTaskTarget）：都可不填。 */
@@ -216,6 +250,8 @@ export interface Project {
   meegle?: MeegleTarget | null;
   /** 飞书任务配置；record.feishu_task 为 true 时用。 */
   feishu_task?: FeishuTaskTarget | null;
+  /** 飞书多维表格配置；record.bitable 为 true 时用。 */
+  bitable?: BitableTarget | null;
   /** 记录规则（自然语言）：勾了多种方式时按问题类型挑着执行；null = 全部执行。 */
   record_rule?: string | null;
 }
@@ -400,6 +436,8 @@ export const meegleLedger = (project: string) => invoke<MeegleLedger>("meegle_le
 /** 用系统默认程序打开清单文件；还没生成时报错。 */
 export const openMeegleLedger = (project: string) => invoke<void>("open_meegle_ledger", { project });
 export const larkTasklists = () => invoke<Tasklist[]>("lark_tasklists");
+/** 项目的多维表格是否已自动建好。 */
+export const bitableStatus = (project: string) => invoke<BitableStatus>("bitable_status", { project });
 export const larkUsers = (query: string) => invoke<LarkUserHit[]>("lark_users", { query });
 /** `password` 为 null / 空串 = 保留已保存的密码（编辑时留空不修改）。 */
 export const saveDatasource = (alias: string, ds: DataSource, password: string | null) =>
