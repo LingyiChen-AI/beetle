@@ -65,9 +65,23 @@ SECTION_ALIASES = {
 }
 
 
-def _default_runner(args):
+def _default_runner(args, cwd=None):
     from bp_common import lark_cli
-    return lark_cli(args)
+    return lark_cli(args, cwd=cwd)
+
+
+INLINE_MAX = 8000  # Windows 命令行上限约 32K 字，JSON 太长就写临时文件用 @文件 传
+
+
+def _json_call(runner, args, flag, data, what):
+    """带一个 JSON 参数调 lark-cli：短的直接放命令行；长的写临时文件，用 `@文件名`（lark-cli 只认相对路径，所以在文件所在目录执行）。"""
+    import tempfile
+    text = json.dumps(data, ensure_ascii=False)
+    if len(text) <= INLINE_MAX:
+        return _call(runner, [*args, flag, text], what)
+    with tempfile.TemporaryDirectory(prefix="beetle-bt-") as d:
+        Path(d, "payload.json").write_text(text, encoding="utf-8")
+        return _call(lambda a: runner(a, cwd=d), [*args, flag, "@payload.json"], what)
 
 
 def _call(runner, args, what):
@@ -279,6 +293,7 @@ def meegle_values(cfg, rt, runner, notes):
 # ───────────────────────── 表格：第一次写时自动新建，之后补列 ─────────────────────────
 
 LOCK_STALE = 120
+CREATE_FIELDS = 10  # 建表时一次带的列数上限（实测一次带 22 列会报 800004014），其余建好后再补
 
 
 def index_path(rt, project):
@@ -367,11 +382,11 @@ def ensure_table(cfg, project, rt, runner, notes, now, meegle_cfg=None):
             except (OSError, json.JSONDecodeError):
                 tb = None
         cols = ordered_columns(cfg)
+        created = False
         if not tb or not tb.get("base_token") or not tb.get("table_id"):
             name = (cfg.get("table_name") or "").strip() or f"{project} 问题记录"
-            d = _call(runner, ["base", "+base-create", "--as", "user", "--name", name, "--time-zone", "Asia/Shanghai",
-                               "--table-name", "问题记录", "--fields", json.dumps([field_schema(c, meegle_cfg) for c in cols], ensure_ascii=False)],
-                      "新建多维表格")
+            d = _json_call(runner, ["base", "+base-create", "--as", "user", "--name", name, "--time-zone", "Asia/Shanghai", "--table-name", "问题记录"],
+                           "--fields", [field_schema(c, meegle_cfg) for c in cols[:CREATE_FIELDS]], "新建多维表格")
             base = d.get("base") or {}
             table = d.get("table") or {}
             if not base.get("base_token") or not table.get("id"):
@@ -381,14 +396,17 @@ def ensure_table(cfg, project, rt, runner, notes, now, meegle_cfg=None):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(tb, ensure_ascii=False, indent=1), encoding="utf-8")
             notes.append(f"第一次记录，在你的「我的空间」新建了多维表格「{name}」：{tb['url']}")
-            return tb
+            created = True
+            if len(cols) <= CREATE_FIELDS:
+                return tb
     d = _call(runner, ["base", "+field-list", "--as", "user", "--base-token", tb["base_token"], "--table-id", tb["table_id"]], "读多维表格的列")
     have = {f.get("name") for f in d.get("fields") or []}
     missing = [c for c in cols if c["field_name"].strip() not in have]
     if missing:
-        _call(runner, ["base", "+field-create", "--as", "user", "--base-token", tb["base_token"], "--table-id", tb["table_id"],
-                       "--json", json.dumps([field_schema(c, meegle_cfg) for c in missing], ensure_ascii=False)], "给多维表格补列")
-        notes.append(f"按项目配置给表格补了列：{'、'.join(c['field_name'] for c in missing)}")
+        _json_call(runner, ["base", "+field-create", "--as", "user", "--base-token", tb["base_token"], "--table-id", tb["table_id"]],
+                   "--json", [field_schema(c, meegle_cfg) for c in missing], "给多维表格补列")
+        if not created:
+            notes.append(f"按项目配置给表格补了列：{'、'.join(c['field_name'] for c in missing)}")
     return tb
 
 
@@ -470,11 +488,10 @@ def share_link(tb, rid, runner):
 
 
 def upsert(tb, row, runner, rid=None):
-    args = ["base", "+record-upsert", "--as", "user", "--base-token", tb["base_token"], "--table-id", tb["table_id"],
-            "--json", json.dumps(row, ensure_ascii=False)]
+    args = ["base", "+record-upsert", "--as", "user", "--base-token", tb["base_token"], "--table-id", tb["table_id"]]
     if rid:
         args += ["--record-id", rid]
-    d = _call(runner, args, "写多维表格")
+    d = _json_call(runner, args, "--json", row, "写多维表格")
     ids = ((d.get("record") or {}).get("record_id_list")) or []
     return rid or (ids[0] if ids else None)
 

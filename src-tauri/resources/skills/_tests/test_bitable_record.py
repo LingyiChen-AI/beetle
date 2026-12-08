@@ -66,9 +66,10 @@ class FakeLark:
         cmd = args[:2]
         ok = lambda data: (0, json.dumps({"ok": True, "data": data}), "")  # noqa: E731
         if cmd == ["base", "+base-create"]:
+            self.made = [f["name"] for f in json.loads(args[args.index("--fields") + 1])]
             return ok({"base": {"base_token": "basNew", "url": "https://x.feishu.cn/base/basNew"}, "table": {"id": "tblNew"}})
         if cmd == ["base", "+field-list"]:
-            return ok({"fields": [{"name": n} for n in (self.have or [])]})
+            return ok({"fields": [{"name": n} for n in (self.have if self.have is not None else getattr(self, "made", []))]})
         if cmd == ["base", "+field-create"]:
             return ok({})
         if cmd == ["im", "+messages-mget"]:
@@ -116,7 +117,12 @@ def test_first_write_creates_table_with_configured_fields(tmp_path):
     assert out.strip().endswith("已写入飞书多维表格：https://x.feishu.cn/record/rec_new")
     create, = lark.of(["base", "+base-create"])
     assert create[create.index("--name") + 1] == "工单问题记录"
-    fields = json.loads(create[create.index("--fields") + 1])
+    first = json.loads(create[create.index("--fields") + 1])
+    assert len(first) == bb.CREATE_FIELDS, "建表时一次最多带 10 列"
+    add, = lark.of(["base", "+field-create"])
+    fields = first + json.loads(add[add.index("--json") + 1])
+    assert len(fields) == len(COLS), "其余的建好后一次补齐"
+    assert "补了列" not in out, "第一次建表不提示补列"
     assert fields[0] == {"name": "问题标题", "type": "text"}, "标题列放最前面当主列"
     assert {"name": "提问时间", "type": "datetime", "style": {"format": "yyyy/MM/dd HH:mm"}} in fields
     assert {"name": "涉及端", "type": "select", "multiple": True, "options": [{"name": "服务端"}, {"name": "客户端"}]} in fields
@@ -295,3 +301,22 @@ def test_meegle_linked_columns_skipped_when_no_work_item(tmp_path):
     row, _ = lark.writes()[0]
     assert set(row) == {"问题标题"}
     assert "这次没有建 / 追加飞书项目工单" in out
+
+
+def test_long_row_is_passed_as_file(tmp_path):
+    """整行 JSON 超过命令行上限时写临时文件，用 @文件 传，并在文件所在目录执行。"""
+    seen = {}
+
+    class FileLark(FakeLark):
+        def __call__(self, args, cwd=None):
+            if args[:2] == ["base", "+record-upsert"] and args[args.index("--json") + 1].startswith("@"):
+                seen["row"] = json.loads(Path(cwd, args[args.index("--json") + 1][1:]).read_text(encoding="utf-8"))
+                self.calls.append(args)
+                return 0, json.dumps({"ok": True, "data": {"record": {"record_id_list": ["rec_big"]}}}), ""
+            return super().__call__(args)
+
+    long_report = "## 很长的报告\n\n**结论**：" + "根因在这里 " * 2000 + "\n"
+    code, out, err, _ = run(tmp_path, lark=FileLark(), report=long_report)
+    assert code == 0, err
+    assert len(seen["row"]["结论"]) > 8000
+    assert "rec_big" in out
