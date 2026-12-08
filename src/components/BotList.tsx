@@ -68,26 +68,31 @@ export default function BotList({
                   <span className={`sd ${m.dot}`} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate" style={{ fontWeight: 600 }}>
-                    {v.bot.name}
+                  <div className="flex items-center" style={{ gap: 6, minWidth: 0 }}>
+                    <span className="truncate" style={{ fontWeight: 600, minWidth: 0 }}>
+                      {v.bot.name}
+                    </span>
+                    {v.active_runs > 0 && (
+                      <span
+                        className="run-bubble mono"
+                        role="status"
+                        aria-label={`${v.active_runs} 个会话正在运行`}
+                        title={`${v.active_runs} 个会话正在运行 / 排队`}
+                      >
+                        <LoaderCircle className="spin" aria-hidden />
+                        {v.active_runs}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1.5" style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                  <div
+                    className="flex items-center gap-1.5"
+                    style={{ fontSize: 12, color: "var(--muted)", marginTop: 2, whiteSpace: "nowrap", overflow: "hidden" }}
+                  >
                     <span>{m.text}</span>
                     <span style={{ color: "var(--dim)" }}>·</span>
                     <span>{engineText(v.bot.engine)}</span>
                   </div>
                 </div>
-                {v.active_runs > 0 && (
-                  <span
-                    className="run-bubble mono"
-                    role="status"
-                    aria-label={`${v.active_runs} 个会话正在运行`}
-                    title={`${v.active_runs} 个会话正在运行 / 排队`}
-                  >
-                    <LoaderCircle className="spin" aria-hidden />
-                    {v.active_runs}
-                  </span>
-                )}
                 <div style={{ textAlign: "right" }}>
                   <div className="mono" style={{ fontWeight: 600, fontSize: 13, color: v.today_runs ? undefined : "var(--dim)" }}>
                     {v.today_runs}

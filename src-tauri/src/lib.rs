@@ -17,6 +17,7 @@ pub mod onboard;
 pub mod platform;
 pub mod portable;
 pub mod pr_comment;
+pub mod plain_reply;
 pub mod rebrand;
 pub mod redact;
 pub mod review_card;

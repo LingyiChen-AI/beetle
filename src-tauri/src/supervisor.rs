@@ -980,7 +980,9 @@ impl Inner {
             if bot.reply_card {
                 self.reply_markdown_and_record(&t, &mut rec, &text).await;
             } else {
-                self.reply_and_record(&t, &mut rec, &text).await;
+                // 普通消息不渲染 Markdown：转回以前的纯文本格式（【结论】、去掉 ** 和表格竖线）
+                let plain = crate::plain_reply::markdown_to_plain(&text);
+                self.reply_and_record(&t, &mut rec, &plain).await;
             }
             self.send_reply_files(&t, &mut rec, &files_dir).await;
         } else {
