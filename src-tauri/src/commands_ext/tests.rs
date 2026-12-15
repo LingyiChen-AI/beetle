@@ -23,6 +23,7 @@ fn rec(id: &str, status: RunStatus, started_at: i64, finished_at: Option<i64>) -
         sql_count: 0,
         reply_message_id: None,
         sender_union_id: None,
+        usage: Default::default(),
     }
 }
 

@@ -1,0 +1,16 @@
+{
+  "appId": "cli_test",
+  "brand": "feishu",
+  "identities": {
+    "bot": { "status": "ready", "available": true },
+    "user": {
+      "status": "ready",
+      "available": true,
+      "openId": "ou_test1",
+      "userName": "李四",
+      "tokenStatus": "valid",
+      "scope": "task:task:read im:message:readonly im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:message.send_as_user offline_access"
+    }
+  },
+  "identity": "user"
+}

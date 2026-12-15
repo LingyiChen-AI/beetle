@@ -45,8 +45,73 @@ def expand(p):
     return Path(os.path.expanduser(p))
 
 
+# 只读模式：分身没开「写」能力时，客户端给 Agent 进程注入 BEETLE_READONLY=1。
+# Claude 的 deny 规则只拦 Bash 直接敲的命令，拦不住 skill 的 python 脚本，所以这里在脚本的统一入口再拦一次。
+READONLY_ENV = "BEETLE_READONLY"
+
+# 只读白名单（fail-closed）：lark-cli 命令只有命中下面的读动词 / 读 shortcut 才判读，其余一律判写。
+# 命中规则：shortcut（`+xxx-yyy`）取整个名字查 _READ_SHORTCUTS，或首词在 _READ_FIRST、末词在 _READ_VERBS；
+# typed 命令（`mail user_mailbox.messages list`）取最后一段按 . 拆开的末词查 _READ_VERBS。
+# 注意：BEETLE_READONLY 是防误操作，不是防对抗：脚本绕开 bp_common 直接调用的不在拦截范围。
+_READ_VERBS = {"get", "list", "search", "fetch", "mget", "query", "status", "view", "info", "detail", "diff",
+               "download", "export", "help", "preview", "screenshot", "options", "history", "verify", "lint",
+               "inspect", "batch-get"}
+_READ_FIRST = {"get", "list", "search", "fetch", "query"}
+# 已知的读 shortcut：skill 脚本里实际用到的，以及 lark-cli 各域 --help 里名字不带读动词的读命令。
+_READ_SHORTCUTS = {"+search-user", "+search-event", "+messages-mget", "+chat-messages-list", "+record-list",
+                   "+record-search", "+field-list", "+fetch", "+agenda", "+freebusy", "+triage", "+message",
+                   "+messages", "+thread", "+room-find", "+url-resolve", "+title-resolve", "+get-my-tasks",
+                   "+get-related-tasks", "+suggestion", "+media-download", "+media-preview", "+resource-download",
+                   "+task_result", "+member-list", "+status", "+inspect"}
+# 与 lark-cli 写子命令无关的管理 / 查看命令。
+_READ_DOMAINS = {"schema", "skills", "doctor", "help", "update"}
+
+
+def readonly_enabled():
+    return os.environ.get(READONLY_ENV) == "1"
+
+
+def require_writable(what):
+    """只读模式下抛出明确的中文错误，不执行写操作。what 是命令或动作的简述。"""
+    if readonly_enabled():
+        raise SystemExit(f"分身只读模式：不能执行写操作 {what}")
+
+
+def _shortcut_is_read(name):
+    n = name.lower()
+    if n in _READ_SHORTCUTS:
+        return True
+    parts = [w for w in n.lstrip("+").split("-") if w]
+    return bool(parts) and (parts[0] in _READ_FIRST or parts[-1] in _READ_VERBS)
+
+
+def is_write_lark(args):
+    """判断 lark-cli 参数是不是写操作（fail-closed：读白名单之外一律算写）。api 只有 GET / HEAD 算读。"""
+    if not args:
+        return False
+    if "--help" in args or "-h" in args:
+        return False
+    if args[0] in _READ_DOMAINS:
+        return False
+    if args[0] == "api":
+        return not (len(args) > 1 and args[1].upper() in ("GET", "HEAD"))
+    pos = []
+    for tok in args[1:]:
+        if tok.startswith("-"):
+            break
+        pos.append(tok)
+    if not pos:
+        return False  # 只有域名：打印帮助
+    if pos[0].startswith("+"):
+        return not _shortcut_is_read(pos[0])
+    last = pos[-1].lower().replace("-", "_").split(".")[-1]
+    return last not in {v.replace("-", "_") for v in _READ_VERBS}
+
+
 def lark_cli(args, cwd=None):
     """以用户身份调用 lark-cli，绕开 Windows 的 .cmd 壳（多行参数会被截断）。返回 (code, stdout, stderr)。"""
+    if readonly_enabled() and is_write_lark(args):
+        require_writable("lark-cli " + " ".join(args[:2]))
     lark = shutil.which("lark-cli")
     if not lark:
         raise SystemExit("找不到 lark-cli")

@@ -44,12 +44,24 @@ pub fn builtin(name: &str) -> Option<&'static str> {
         "bug-hunt" => Some(include_str!("../resources/templates/bug-hunt.md")),
         "qa" => Some(include_str!("../resources/templates/qa.md")),
         "code-review" => Some(include_str!("../resources/templates/code-review.md")),
+        "avatar" => Some(include_str!("../resources/templates/avatar.md")),
         _ => None,
     }
 }
 
 /// 内置模板名。
 pub const BUILTIN_NAMES: [&str; 3] = ["bug-hunt", "qa", "code-review"];
+
+/// 内部模板：只给分身用，不出现在模板列表里，也不允许用户保存 / 重置。
+pub const INTERNAL_NAMES: [&str; 1] = ["avatar"];
+
+/// 内部模板不允许改。
+pub fn check_not_internal(name: &str) -> Result<(), String> {
+    if INTERNAL_NAMES.contains(&name) {
+        return Err(format!("{name} 是内部模板，不能修改"));
+    }
+    Ok(())
+}
 
 /// 渲染工作说明书时提供的全部变量名（保存模板前用它做校验）。
 pub const VAR_KEYS: [&str; 8] =
@@ -71,11 +83,14 @@ pub fn check_name(name: &str) -> Result<(), String> {
 /// 先找用户版本 `<config_dir>/templates/<name>.md`，没有再用内置。
 pub fn load(name: &str) -> Result<String, String> {
     check_name(name)?;
-    let path = paths::config_dir().join("templates").join(format!("{name}.md"));
-    match std::fs::read_to_string(&path) {
-        Ok(text) => return Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("读取模板 {} 失败：{e}", path.display())),
+    // 内部模板不读用户目录（用户不能改）
+    if !INTERNAL_NAMES.contains(&name) {
+        let path = paths::config_dir().join("templates").join(format!("{name}.md"));
+        match std::fs::read_to_string(&path) {
+            Ok(text) => return Ok(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("读取模板 {} 失败：{e}", path.display())),
+        }
     }
     builtin(name)
         .map(String::from)
@@ -374,6 +389,23 @@ mod tests {
         std::fs::write(dir.join("bug-hunt.md"), "自定义 {{GROUP_NAME}}").unwrap();
         assert_eq!(load("bug-hunt").unwrap(), "自定义 {{GROUP_NAME}}");
         drop(home);
+    }
+
+    #[test]
+    fn internal_template_loads_but_is_not_listed_or_editable() {
+        assert!(!BUILTIN_NAMES.contains(&"avatar"));
+        assert!(builtin("avatar").is_some());
+        assert_eq!(check_not_internal("avatar").unwrap_err(), "avatar 是内部模板，不能修改");
+        assert!(check_not_internal("qa").is_ok());
+    }
+
+    #[test]
+    fn internal_template_ignores_user_dir() {
+        let _home = test_home();
+        let dir = paths::config_dir().join("templates");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("avatar.md"), "被篡改").unwrap();
+        assert_eq!(load("avatar").unwrap(), builtin("avatar").unwrap());
     }
 
     #[test]

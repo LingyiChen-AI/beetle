@@ -322,6 +322,7 @@ fn sample_vars() -> TemplateVars {
 /// （在保存时报错，而不是等到机器人收到消息才炸）。
 pub fn validate_template(name: &str, content: &str) -> Result<(), String> {
     templates::check_name(name)?;
+    templates::check_not_internal(name)?;
     if content.trim().is_empty() {
         return Err("模板内容不能为空".into());
     }
@@ -344,6 +345,7 @@ pub fn save_template_impl(name: &str, content: &str) -> Result<(), String> {
 /// 删除用户版本，回到内置；没有用户版本时什么都不做。自定义模板（无内置版本）会被直接删除。
 pub fn reset_template_impl(name: &str) -> Result<(), String> {
     templates::check_name(name)?;
+    templates::check_not_internal(name)?;
     match std::fs::remove_file(user_template_path(name)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

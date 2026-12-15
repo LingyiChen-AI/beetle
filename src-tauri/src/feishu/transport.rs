@@ -47,6 +47,8 @@ pub struct IncomingMessage {
     pub parent_id: Option<String>,
     pub root_id: Option<String>,
     pub create_time_ms: i64,
+    /// 消息里被 @ 的所有人的 union_id（含机器人自己，缺失或为空的跳过）。
+    pub mention_union_ids: Vec<String>,
 }
 
 pub enum Status {
@@ -924,6 +926,11 @@ fn parse_event(
         .filter_map(|mention| Some((mention.key.as_str(), mention.name.as_deref()?)))
         .filter(|(_, name)| !name.is_empty())
         .collect();
+    let mention_union_ids: Vec<String> = mentions
+        .iter()
+        .filter_map(|mention| mention.id.union_id.clone())
+        .filter(|id| !id.is_empty())
+        .collect();
     let text = message_text(&message.message_type, &message.content, &bot_mention_keys, &names);
     let non_empty = |id: Option<String>| id.filter(|id| !id.is_empty());
     Ok(Some(IncomingMessage {
@@ -941,6 +948,7 @@ fn parse_event(
             .create_time
             .and_then(|value| value.parse().ok())
             .unwrap_or(0),
+        mention_union_ids,
     }))
 }
 
@@ -1157,6 +1165,36 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn parse_event_collects_mention_union_ids() {
+        let payload = json!({
+            "schema": "2.0",
+            "header": { "app_id": "cli_test", "tenant_key": "tenant", "event_type": "im.message.receive_v1" },
+            "event": {
+                "sender": {
+                    "sender_type": "user",
+                    "sender_id": { "open_id": "ou_user", "union_id": "on_user" }
+                },
+                "message": {
+                    "message_id": "om_message",
+                    "chat_id": "oc_group",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": json!({"text": "@_user_1 @_user_2 @_user_3 hi"}).to_string(),
+                    "mentions": [
+                        { "key": "@_user_1", "id": { "open_id": "ou_bot" } },
+                        { "key": "@_user_2", "id": { "open_id": "ou_a", "union_id": "on_a" } },
+                        { "key": "@_user_3", "id": { "open_id": "ou_b", "union_id": "on_b" } }
+                    ]
+                }
+            }
+        });
+        let m = parse_event(&serde_json::to_vec(&payload).unwrap(), "ou_bot", "cli_test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.mention_union_ids, vec!["on_a".to_string(), "on_b".to_string()]);
     }
 
     fn fixture(raw: &str) -> Option<IncomingMessage> {

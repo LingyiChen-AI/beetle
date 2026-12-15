@@ -135,6 +135,43 @@ pub struct RunRecord {
     /// 旧库没有这一列，读出来是 None（这类会话一律不续聊）。
     #[serde(default)]
     pub sender_union_id: Option<String>,
+    /// 本次运行用的模型和 token 消耗（旧记录全是空 / 0）
+    #[serde(default)]
+    pub usage: RunUsage,
+}
+
+/// 一次运行的模型和 token 消耗。
+/// `input_tokens` 不含缓存命中的部分（各引擎口径统一成这样）；`cost_usd` 只有 Claude 会给。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunUsage {
+    /// 引擎报告的模型；引擎不报时用机器人配置里指定的模型；都没有 = None（引擎默认）
+    pub model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
+impl RunUsage {
+    /// 四类 token 合计
+    pub fn total(&self) -> u64 {
+        self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
+    }
+
+    /// 累加一段用量（Codex 每轮报一次；模型以后到的为准）
+    pub fn add(&mut self, u: &RunUsage) {
+        self.input_tokens += u.input_tokens;
+        self.output_tokens += u.output_tokens;
+        self.cache_read_tokens += u.cache_read_tokens;
+        self.cache_write_tokens += u.cache_write_tokens;
+        if let Some(c) = u.cost_usd {
+            self.cost_usd = Some(self.cost_usd.unwrap_or(0.0) + c);
+        }
+        if u.model.is_some() {
+            self.model = u.model.clone();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -162,10 +199,19 @@ pub struct ReplySession {
 
 const RUN_COLUMNS: &str = "id, bot_id, chat_id, group_name, trigger_message_id, sender_name, \
      text, engine, engine_version, session_id, status, started_at, finished_at, final_reply, \
-     error, sql_count, reply_message_id, sender_union_id";
+     error, sql_count, reply_message_id, sender_union_id, model, input_tokens, output_tokens, \
+     cache_read_tokens, cache_write_tokens, cost_usd";
 
 /// 旧版 runs 表缺的列：打开库时逐个补上（SQLite 的 ALTER TABLE ADD COLUMN，旧数据该列为 NULL）。
-const MIGRATED_COLUMNS: [(&str, &str); 1] = [("sender_union_id", "TEXT")];
+const MIGRATED_COLUMNS: [(&str, &str); 7] = [
+    ("sender_union_id", "TEXT"),
+    ("model", "TEXT"),
+    ("input_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("output_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("cost_usd", "REAL"),
+];
 
 /// 审计里 SQL 只留前这么多个字符。
 const DB_QUERY_SQL_CHARS: usize = 200;
@@ -218,6 +264,14 @@ fn row_to_run(row: &Row) -> rusqlite::Result<RunRecord> {
         sql_count: row.get(15)?,
         reply_message_id: row.get(16)?,
         sender_union_id: row.get(17)?,
+        usage: RunUsage {
+            model: row.get(18)?,
+            input_tokens: row.get::<_, i64>(19)?.max(0) as u64,
+            output_tokens: row.get::<_, i64>(20)?.max(0) as u64,
+            cache_read_tokens: row.get::<_, i64>(21)?.max(0) as u64,
+            cache_write_tokens: row.get::<_, i64>(22)?.max(0) as u64,
+            cost_usd: row.get(23)?,
+        },
     })
 }
 
@@ -264,7 +318,13 @@ impl RunStore {
                 error TEXT,
                 sql_count INTEGER NOT NULL DEFAULT 0,
                 reply_message_id TEXT,
-                sender_union_id TEXT
+                sender_union_id TEXT,
+                model TEXT,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                cost_usd REAL
             );
             CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
             CREATE INDEX IF NOT EXISTS idx_runs_bot ON runs(bot_id, started_at DESC);
@@ -305,7 +365,7 @@ impl RunStore {
         let conn = self.lock()?;
         conn.execute(
             &format!(
-                "INSERT INTO runs ({RUN_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"
+                "INSERT INTO runs ({RUN_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)"
             ),
             params![
                 r.id,
@@ -326,6 +386,12 @@ impl RunStore {
                 r.sql_count,
                 r.reply_message_id,
                 r.sender_union_id,
+                r.usage.model,
+                r.usage.input_tokens as i64,
+                r.usage.output_tokens as i64,
+                r.usage.cache_read_tokens as i64,
+                r.usage.cache_write_tokens as i64,
+                r.usage.cost_usd,
             ],
         )
         .map_err(db_err)?;
@@ -339,7 +405,8 @@ impl RunStore {
                 "UPDATE runs SET bot_id=?2, chat_id=?3, group_name=?4, trigger_message_id=?5, \
                  sender_name=?6, text=?7, engine=?8, engine_version=?9, session_id=?10, status=?11, \
                  started_at=?12, finished_at=?13, final_reply=?14, error=?15, sql_count=?16, \
-                 reply_message_id=?17, sender_union_id=?18 WHERE id=?1",
+                 reply_message_id=?17, sender_union_id=?18, model=?19, input_tokens=?20, \
+                 output_tokens=?21, cache_read_tokens=?22, cache_write_tokens=?23, cost_usd=?24 WHERE id=?1",
                 params![
                     r.id,
                     r.bot_id,
@@ -359,6 +426,12 @@ impl RunStore {
                     r.sql_count,
                     r.reply_message_id,
                     r.sender_union_id,
+                    r.usage.model,
+                    r.usage.input_tokens as i64,
+                    r.usage.output_tokens as i64,
+                    r.usage.cache_read_tokens as i64,
+                    r.usage.cache_write_tokens as i64,
+                    r.usage.cost_usd,
                 ],
             )
             .map_err(db_err)?;
@@ -556,6 +629,7 @@ mod tests {
             sql_count: 0,
             reply_message_id: None,
             sender_union_id: None,
+            usage: RunUsage::default(),
         }
     }
 
@@ -638,6 +712,19 @@ mod tests {
         assert_eq!(store.session_for_reply("b1", "oc_x", "om_unknown").unwrap(), None);
         // 同一个群里的另一个机器人不能续这个机器人的会话（工作目录不同）
         assert_eq!(store.session_for_reply("b2", "oc_x", "om_reply").unwrap(), None);
+    }
+
+    #[test]
+    fn usage_round_trips_and_old_rows_read_as_zero() {
+        let (_d, store) = open_store();
+        let mut r = run("u1", "b1", 100);
+        store.insert_run(&r).unwrap();
+        assert_eq!(store.get_run("u1").unwrap().unwrap().0.usage, RunUsage::default());
+        r.usage = RunUsage { model: Some("gpt-5.5".into()), input_tokens: 10, output_tokens: 2, cache_read_tokens: 30, cache_write_tokens: 4, cost_usd: Some(0.5) };
+        store.update_run(&r).unwrap();
+        let got = store.get_run("u1").unwrap().unwrap().0;
+        assert_eq!(got.usage, r.usage);
+        assert_eq!(got.usage.total(), 46);
     }
 
     /// 旧版 runs.db 没有 sender_union_id 列：打开时自动补列，旧记录该列为 None，新记录能写能读。

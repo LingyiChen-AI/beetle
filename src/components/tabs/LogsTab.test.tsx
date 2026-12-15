@@ -69,6 +69,18 @@ describe("运行日志", () => {
     expect(screen.getByRole("button", { name: "重新运行" })).toBeInTheDocument();
   });
 
+  test("列表和详情显示 token 与模型；没有用量的旧记录不显示", async () => {
+    const usage = { model: "claude-opus-5-5", input_tokens: 12_000, output_tokens: 3_400, cache_read_tokens: 300_000, cache_write_tokens: 52_600, cost_usd: 0.8 };
+    const done = run({ status: "replied", finished_at: Date.now(), final_reply: "好了", usage });
+    const old = run({ id: "r2", status: "replied", finished_at: Date.now(), final_reply: "好了" });
+    await openLogs({ list_runs: [done, old], get_run: { run: done, steps: [] } });
+    const item = await screen.findByTestId("run-item-r1");
+    expect(within(item).getByTestId("run-item-tokens")).toHaveTextContent("36.8 万 token");
+    expect(within(screen.getByTestId("run-item-r2")).queryByTestId("run-item-tokens")).not.toBeInTheDocument();
+    expect(screen.getByTestId("run-tokens")).toHaveTextContent("36.8 万 token（输入 1.2 万 · 输出 3,400 · 缓存 35.3 万）");
+    expect(screen.getByTestId("run-model")).toHaveTextContent("claude-opus-5-5");
+  });
+
   test("原始日志切换：调用 get_raw_log 显示 stdout / stderr，再切回步骤流", async () => {
     await openLogs({
       list_runs: [run({ status: "failed", finished_at: Date.now() })],

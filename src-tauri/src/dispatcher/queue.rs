@@ -171,6 +171,7 @@ mod tests {
                 parent_id: None,
                 root_id: None,
                 create_time_ms: 0,
+                mention_union_ids: vec![],
             },
             resume: None,
             needs_onboard: false,

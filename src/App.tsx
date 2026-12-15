@@ -1,12 +1,14 @@
 // 客户端外壳：自绘标题栏 + 56px 图标栏 + 240px 机器人列表 + 工作台（照定稿原型 option-2-final.html）。
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  avatarStats,
   envCheck,
   envRequirements,
   errText,
   isDevMock,
   listBots,
   listTemplates,
+  onAvatarItem,
   onBotState,
   onEnvInstallDone,
   onRunUpdated,
@@ -30,6 +32,7 @@ import ProjectsPage from "./components/pages/ProjectsPage";
 import SkillsPage from "./components/pages/SkillsPage";
 import TemplatesPage from "./components/pages/TemplatesPage";
 import SettingsPage from "./components/pages/SettingsPage";
+import AvatarPage from "./components/avatar/AvatarPage";
 import Rail, { type Page } from "./components/Rail";
 import TitleBar from "./components/TitleBar";
 import UpdateBanner from "./components/UpdateBanner";
@@ -41,7 +44,7 @@ const StatsPage = lazy(() => import("./components/pages/StatsPage"));
 import { Bot as BotGlyph, Plus } from "lucide-react";
 
 const TABS: Tab[] = ["overview", "groups", "skills", "logs", "config"];
-const PAGES: Page[] = ["bots", "stats", "projects", "datasources", "templates", "skills", "env", "settings"];
+const PAGES: Page[] = ["bots", "avatar", "stats", "projects", "datasources", "templates", "skills", "env", "settings"];
 
 /** 开发 mock 下可用 #page=bots&bot=b1&tab=logs&run=r0 直接打开某个视图（方便截图）。 */
 function devInitialView(): { page?: Page; bot?: string; tab?: Tab; run?: string } {
@@ -150,6 +153,25 @@ function Shell() {
     );
   }, [reload, checkEnv, refreshAlive]);
 
+  // 分身待确认条数：图标栏角标，事项有变化就重新取（没配分身时取不到，不显示）
+  const [avatarPending, setAvatarPending] = useState(0);
+  useEffect(() => {
+    const refresh = () =>
+      void avatarStats()
+        .then((s) => setAvatarPending(s.pending))
+        .catch(() => setAvatarPending(0));
+    refresh();
+    // 兜底：页面可见时每 30 秒再取一次，发送 / 忽略后角标不滞后
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, 30_000);
+    const unsub = subscribe(onAvatarItem(() => refresh()));
+    return () => {
+      clearInterval(timer);
+      unsub();
+    };
+  }, []);
+
   const blockersOf = useCallback((id: string) => botBlockers(env, req, id), [env, req]);
   const envIssues = env.filter((e) => e.status === "error" || e.status === "warn").length;
   const kindOf = useCallback((v: BotView): BotKind => (stopping.has(v.bot.id) ? "stopping" : v.state.kind), [stopping]);
@@ -211,7 +233,7 @@ function Shell() {
       <UpdateBanner />
       <TitleBar onOpenSettings={() => setPage("settings")} />
       <div className="app-body">
-        <Rail page={page} envIssues={envIssues} onGo={go} />
+        <Rail page={page} envIssues={envIssues} avatarPending={avatarPending} onGo={go} />
         {page === "bots" && (
           <BotList
             views={views}
@@ -292,6 +314,7 @@ function Shell() {
                 )}
               </div>
             ))}
+          {page === "avatar" && <AvatarPage />}
           {page === "stats" && (
             <Suspense fallback={<LoadingState text="正在加载数据统计…" />}>
               <StatsPage views={views} />

@@ -26,6 +26,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+try:
+    from bp_common import require_writable
+except ImportError:  # 技能中心独立版的 bp_common 没有只读模式
+    def require_writable(what):
+        return None
+
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_NO_TOKEN = 3
@@ -317,14 +323,18 @@ class GitHub:
 
     def ensure_label(self):
         """GitHub 建 issue 时不存在的标签会自动创建，不用先建。"""
+        require_writable("建标签")
 
     def create_issue(self, title, body):
+        require_writable("建 issue")
         return _issue(self._req("POST", f"{self._repo_path()}/issues", {"title": title, "body": body, "labels": [LABEL]}, retry=False))
 
     def comment(self, issue, body):
+        require_writable("评论 issue")
         self._req("POST", f"{self._repo_path()}/issues/{_q(issue['number'])}/comments", {"body": body})
 
     def close_issue(self, number):
+        require_writable("关闭 issue")
         self._req("PATCH", f"{self._repo_path()}/issues/{_q(number)}", {"state": "closed"})
 
     def labels_of(self, number):
@@ -376,6 +386,7 @@ class Gitee:
         return None
 
     def ensure_label(self):
+        require_writable("建标签")
         try:
             self._form("POST", f"{self._repo_path()}/labels", {"name": LABEL, "color": LABEL_COLOR})
         except ApiError as e:
@@ -383,11 +394,13 @@ class Gitee:
                 raise
 
     def create_issue(self, title, body):
+        require_writable("建 issue")
         issue = _issue(self._form("POST", f"/repos/{_q(self.t.owner)}/issues", {"repo": self.t.repo, "title": title, "body": body, "labels": LABEL}, retry=False))
         self._ensure_issue_label(issue)
         return issue
 
     def _ensure_issue_label(self, issue):
+        require_writable("给 issue 打标签")
         try:
             detail = self._get(f"{self._repo_path()}/issues/{_q(issue['number'])}") or {}
             names = [x.get("name") for x in detail.get("labels") or [] if isinstance(x, dict)]
@@ -397,9 +410,11 @@ class Gitee:
             print(redact(f"[提示] issue 已创建，但补打 bug 标签失败：{e}", [self.token]), file=sys.stderr)
 
     def comment(self, issue, body):
+        require_writable("评论 issue")
         self._form("POST", f"{self._repo_path()}/issues/{_q(issue['number'])}/comments", {"body": body})
 
     def close_issue(self, number):
+        require_writable("关闭 issue")
         self._form("PATCH", f"/repos/{_q(self.t.owner)}/issues/{_q(number)}", {"repo": self.t.repo, "state": "closed"})
 
     def labels_of(self, number):
@@ -435,6 +450,7 @@ def comment_body(body, now):
 
 def record_issue(provider, title, body, now=None, sleep=time.sleep):
     """同标题 open issue 存在 → 追加评论；否则新建。返回 ("created" | "commented", {"number", "url"})。"""
+    require_writable("建 issue / 评论")
     existing = provider.find_open_issue(title)
     if existing:
         provider.comment(existing, comment_body(body, now or datetime.now()))

@@ -31,6 +31,13 @@ const totals = (over: Partial<StatsTotals> = {}): StatsTotals => ({
   avg_duration_ms: 0,
   p90_duration_ms: 0,
   sql_count: 0,
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_read_tokens: 0,
+  cache_write_tokens: 0,
+  total_tokens: 0,
+  cost_usd: 0,
+  runs_with_usage: 0,
   ...over,
 });
 
@@ -41,8 +48,8 @@ const overview = (over: Partial<StatsOverview> = {}): StatsOverview => ({
   end_ms: 1,
   totals: totals({ runs: 10, replied: 6, failed: 2, timeout: 2, settled: 10, success_rate: 0.6, avg_duration_ms: 260_000, p90_duration_ms: 600_000, sql_count: 12 }),
   previous: totals({ runs: 8, replied: 6, failed: 2, settled: 8, success_rate: 0.75, avg_duration_ms: 300_000, sql_count: 12 }),
-  daily: [{ day: "11-19", start_ms: 0, runs: 10, replied: 6, failed: 2, timeout: 2 }],
-  by_bot: [{ bot_id: "b1", name: "BUG纠察队", runs: 10, replied: 6, success_rate: 0.6, avg_duration_ms: 260_000, sql_count: 12 }],
+  daily: [{ day: "11-19", start_ms: 0, runs: 10, replied: 6, failed: 2, timeout: 2, tokens: 0 }],
+  by_bot: [{ bot_id: "b1", name: "BUG纠察队", runs: 10, replied: 6, success_rate: 0.6, avg_duration_ms: 260_000, sql_count: 12, total_tokens: 0, cost_usd: 0 }],
   by_group: [{ key: "oc_1", name: "示例项目群", runs: 10 }],
   by_sender: [{ key: "on_1", name: "张三", runs: 10 }],
   by_engine: [{ engine: "claude", runs: 10 }],
@@ -51,12 +58,41 @@ const overview = (over: Partial<StatsOverview> = {}): StatsOverview => ({
     { reason: "运行超时", count: 2 },
   ],
   hourly: Array.from({ length: 24 }, (_, h) => (h === 10 ? 10 : 0)),
+  by_model: [],
   ...over,
 });
 
 const bots = () => [view(), view({ id: "b2", name: "需求答疑助手", engine: "codex" })];
 
 describe("数据统计页", () => {
+  test("Token：KPI、按模型、机器人列和「分身」筛选", async () => {
+    setHandlers({
+      stats_overview: overview({
+        totals: totals({ runs: 10, replied: 10, settled: 10, success_rate: 1, input_tokens: 12_000, output_tokens: 3_000, cache_read_tokens: 150_000, cache_write_tokens: 5_000, total_tokens: 170_000, cost_usd: 1.234, runs_with_usage: 8 }),
+        previous: totals({ total_tokens: 85_000 }),
+        by_bot: [{ bot_id: "b1", name: "BUG纠察队", runs: 10, replied: 10, success_rate: 1, avg_duration_ms: 1000, sql_count: 0, total_tokens: 170_000, cost_usd: 1.234 }],
+        by_model: [
+          { engine: "claude", model: "claude-opus-5-5", runs: 6, input_tokens: 10_000, output_tokens: 2_000, cache_read_tokens: 150_000, cache_write_tokens: 5_000, total_tokens: 167_000, cost_usd: 1.234 },
+          { engine: "codex", model: null, runs: 2, input_tokens: 2_000, output_tokens: 1_000, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 3_000, cost_usd: 0 },
+        ],
+      }),
+    });
+    render(<StatsPage views={bots()} />);
+    expect(await screen.findByTestId("stat-tokens-value")).toHaveTextContent("17.0 万约 $1.23");
+    expect(screen.getByTestId("stat-tokens")).toHaveTextContent("输入 1.2 万 · 输出 3,000 · 缓存 15.5 万");
+    expect(within(screen.getByTestId("stat-tokens")).getByTestId("kpi-delta")).toHaveTextContent("+100%");
+    const table = screen.getByTestId("model-table");
+    expect(table).toHaveTextContent("claude-opus-5-5");
+    expect(table).toHaveTextContent("Codex 默认模型");
+    expect(table).toHaveTextContent("16.7 万");
+    expect(screen.getByText("2 次运行没有 token 记录（旧记录或没跑起来）")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-tokens")).toBeInTheDocument();
+    // 选「分身」按 avatar 筛选
+    await userEvent.click(screen.getByRole("combobox", { name: "机器人" }));
+    await userEvent.click(await screen.findByRole("option", { name: /分身/ }));
+    await waitFor(() => expect(callsOf("stats_overview").at(-1)).toEqual({ range: "7d", botId: "avatar" }));
+  });
+
   test("KPI：运行数、成功率、平均耗时、查库次数与上一周期对比；默认近 7 天、全部机器人", async () => {
     setHandlers({ stats_overview: overview() });
     render(<StatsPage views={bots()} />);

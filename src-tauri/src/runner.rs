@@ -32,6 +32,8 @@ pub struct RunInput {
     pub resume: Option<String>,
     /// 触发人的 union_id，写进运行记录（续聊时校验发送人用）。
     pub sender_union_id: Option<String>,
+    /// 额外环境变量，原样透传给 Agent 子进程。
+    pub extra_env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -161,7 +163,7 @@ pub async fn run_once(
     cancel: CancellationToken,
     on_step: impl Fn(&StepRecord),
 ) -> (RunRecord, Outcome) {
-    let RunInput { run_id, bot, group, cfg, ctx, resume, sender_union_id } = input;
+    let RunInput { run_id, bot, group, cfg, ctx, resume, sender_union_id, extra_env } = input;
     let mut rec = RunRecord {
         id: run_id,
         bot_id: bot.id.clone(),
@@ -181,6 +183,7 @@ pub async fn run_once(
         sql_count: 0,
         reply_message_id: None,
         sender_union_id,
+        usage: Default::default(),
     };
     // 调度器在排队时已插入一条 Queued 记录（同一 id），这里接管它。
     if deps.store.insert_run(&rec).is_err() {
@@ -193,7 +196,7 @@ pub async fn run_once(
         &truncate_chars(&ctx.trigger_text, 500),
     );
 
-    let outcome = execute(&bot, &group, &cfg, &ctx, resume, deps, &cancel, &mut rec, &mut steps).await;
+    let outcome = execute(&bot, &group, &cfg, &ctx, resume, extra_env, deps, &cancel, &mut rec, &mut steps).await;
     // 出口统一打码：返回给调度器的失败原因与 rec.error 是同一份打码后的内容。
     let outcome = match outcome {
         Outcome::Failed(reason) => Outcome::Failed(redact(&reason)),
@@ -243,6 +246,7 @@ async fn execute<F: Fn(&StepRecord)>(
     cfg: &AppConfig,
     ctx: &PromptContext,
     resume: Option<String>,
+    extra_env: Vec<(String, String)>,
     deps: &RunnerDeps,
     cancel: &CancellationToken,
     rec: &mut RunRecord,
@@ -292,8 +296,11 @@ async fn execute<F: Fn(&StepRecord)>(
             cfg.proxy.clone()
         },
         extra_writable_dirs,
+        extra_env,
     };
     let req_model = req.model.clone();
+    // 引擎报告了模型（Claude）以引擎为准；Codex / agy 不报，就记机器人配置里指定的模型
+    rec.usage.model = req_model.clone();
     let mut spec = engine.launch(&program, &req);
     // 直连查库（beetle --db-query）写审计时用它关联到本次运行。
     spec.env.push(("BEETLE_RUN_ID".into(), rec.id.clone()));
@@ -355,6 +362,7 @@ async fn execute<F: Fn(&StepRecord)>(
                             steps.emit(StepKind::Error, "Agent 报告错误", &e);
                             error = Some(e);
                         }
+                        AgentEvent::Usage(u) => rec.usage.add(&u),
                     }
                 }
             }

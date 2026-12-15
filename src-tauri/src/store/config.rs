@@ -105,6 +105,10 @@ pub struct Bot {
     /// 群里回复用飞书卡片（Card 2.0 Markdown）；默认 false = 普通消息气泡。旧配置没有这个字段。
     #[serde(default)]
     pub reply_card: bool,
+    /// 从内置禁止清单里放开的规则（精确匹配 `skills::BUILTIN_DENY` 的项）。分身开了「提交代码」时用；
+    /// `extra_deny` 里的规则不受影响。旧配置没有这个字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_override: Vec<String>,
 }
 
 /// 新机器人的默认技能列表。
@@ -133,6 +137,7 @@ impl Bot {
             trigger_mode: TriggerMode::Mention,
             model: None,
             reply_card: false,
+            allow_override: Vec::new(),
         }
     }
 
@@ -544,6 +549,8 @@ pub struct AppConfig {
     pub log_retention_days: Option<u32>,
     /// 配置格式版本：启动时按它做一次性的配置升级（见 `rebrand::upgrade_config`）。旧配置没有这个字段 = 0。
     pub config_version: u32,
+    /// 分身配置；没配置过 = None。旧配置没有这个字段。
+    pub avatar: Option<super::avatar_config::AvatarConfig>,
 }
 
 pub const DEFAULT_LOG_RETENTION_DAYS: u32 = 30;

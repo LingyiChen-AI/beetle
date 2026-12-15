@@ -157,7 +157,7 @@ impl LarkCli {
         run_command(command, CALL_TIMEOUT)
     }
 
-    fn run_json(&self, args: &[&str]) -> Result<serde_json::Value, String> {
+    pub(crate) fn run_json(&self, args: &[&str]) -> Result<serde_json::Value, String> {
         let out = self.run(args)?;
         serde_json::from_str(&out).map_err(|e| format!("lark-cli 输出不是 JSON：{e}"))
     }

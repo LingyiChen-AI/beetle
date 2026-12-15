@@ -32,7 +32,7 @@
 use super::steps::{classify_command, truncate_chars};
 use super::{AgentEngine, AgentEvent, AgentRequest, LaunchSpec, common_env};
 use crate::store::config::Engine;
-use crate::store::runs::StepKind;
+use crate::store::runs::{RunUsage, StepKind};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -110,6 +110,20 @@ impl AgentEngine for Codex {
                 "Codex 报告错误",
                 v["message"].as_str().unwrap_or(""),
             )],
+            // 每轮的用量；input_tokens 含缓存命中，统一口径时减掉
+            "turn.completed" => {
+                let u = &v["usage"];
+                let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                let cached = n("cached_input_tokens");
+                let usage = RunUsage {
+                    input_tokens: n("input_tokens").saturating_sub(cached),
+                    output_tokens: n("output_tokens"),
+                    cache_read_tokens: cached,
+                    cache_write_tokens: n("cache_write_input_tokens"),
+                    ..Default::default()
+                };
+                if usage.total() > 0 { vec![AgentEvent::Usage(usage)] } else { vec![] }
+            }
             "item.started" => parse_started(&v["item"]),
             "item.completed" => parse_completed(&v["item"]),
             _ => vec![],
@@ -193,7 +207,17 @@ mod tests {
             resume_session: resume.map(String::from),
             proxy: None,
             extra_writable_dirs: vec![],
+            extra_env: vec![],
         }
+    }
+
+    #[test]
+    fn codex_turn_completed_reports_usage_without_cached_in_input() {
+        let ev = parse_all(&Codex, &fixture("codex-ok.jsonl"));
+        let u: Vec<&RunUsage> = ev.iter().filter_map(|e| if let AgentEvent::Usage(u) = e { Some(u) } else { None }).collect();
+        assert_eq!(u.len(), 1, "{ev:?}");
+        assert_eq!((u[0].input_tokens, u[0].cache_read_tokens, u[0].output_tokens), (64160 - 45056, 45056, 99));
+        assert_eq!(u[0].model, None);
     }
 
     #[test]

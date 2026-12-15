@@ -52,6 +52,20 @@ pub fn delete_app_secret(app_id: &str) -> Result<(), String> {
     }
 }
 
+/// 按键名读一条通用密钥（如分身的 Git 凭据 `avatar-git-<平台>-<host>`）。
+/// 没有条目或读取失败都返回 None；调用方不得记录返回值。
+pub fn get(key: &str) -> Option<String> {
+    keyring::Entry::new(SERVICE, key).ok()?.get_password().ok()
+}
+
+/// 按键名写一条通用密钥（与 `get` 对应）。错误信息里不带值。
+pub fn set(key: &str, value: &str) -> Result<(), String> {
+    keyring::Entry::new(SERVICE, key)
+        .map_err(|e| format!("打开凭据库失败：{e}"))?
+        .set_password(value)
+        .map_err(|e| format!("保存到系统钥匙串失败：{e}"))
+}
+
 // ---- 数据源密码：service 同上，用户名 `db:<别名>`。错误信息里只出现别名，不带密码。----
 
 fn db_entry(alias: &str) -> Result<keyring::Entry, String> {

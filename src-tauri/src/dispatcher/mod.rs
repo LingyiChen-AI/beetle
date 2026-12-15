@@ -276,6 +276,7 @@ mod tests {
             parent_id: None,
             root_id: None,
             create_time_ms: 0,
+            mention_union_ids: vec![],
         }
     }
 
@@ -457,6 +458,7 @@ mod tests {
             reply_message_id: Some("om_reply".into()),
             // 原会话由 ou_u（union on_u）触发
             sender_union_id: Some("on_u".into()),
+            usage: Default::default(),
         };
         store.insert_run(&r).unwrap();
         (dir, store)

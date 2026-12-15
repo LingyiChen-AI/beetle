@@ -776,6 +776,7 @@ impl Inner {
             sql_count: 0,
             reply_message_id: None,
             sender_union_id: job.msg.sender_union_id.clone(),
+            usage: Default::default(),
         };
         let run_id = job.run_id.clone();
         let mid = job.msg.message_id.clone();
@@ -937,6 +938,7 @@ impl Inner {
             ctx: ctx.clone(),
             resume: job.resume.clone(),
             sender_union_id: msg.sender_union_id.clone(),
+            extra_env: vec![],
         };
         let (mut rec, outcome) = runner::run_once(input, &self.deps.runner, cancel.clone(), self.on_step()).await;
         if bot.is_code_review()
@@ -960,6 +962,7 @@ impl Inner {
                         ctx: PromptContext { followup: Some(review_repair_prompt(&e)), ..ctx.clone() },
                         resume: Some(session),
                         sender_union_id: msg.sender_union_id.clone(),
+                        extra_env: vec![],
                     };
                     let (fixed, out) = runner::run_once(repair, &self.deps.runner, cancel.clone(), self.on_step()).await;
                     if let runner::Outcome::Replied(t2) = out {

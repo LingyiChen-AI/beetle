@@ -47,3 +47,18 @@ export function relTime(ms: number, now = Date.now()): string {
   if (ms >= today - 86_400_000) return `昨天 ${hm(ms)}`;
   return mdhm(ms);
 }
+
+/** token 数：一万以下用千分位（1,234），往上用「万」「亿」 */
+export function fmtTokens(n: number | null | undefined): string {
+  const v = Math.max(0, Math.round(n ?? 0));
+  if (v >= 100_000_000) return `${(v / 100_000_000).toFixed(v >= 1_000_000_000 ? 1 : 2)} 亿`;
+  if (v >= 10_000) return `${(v / 10_000).toFixed(v >= 1_000_000 ? 0 : 1)} 万`;
+  return v.toLocaleString("en-US");
+}
+
+/** 美元金额：小于 1 分钱时显示 <$0.01 */
+export function fmtUsd(n: number | null | undefined): string {
+  const v = n ?? 0;
+  if (v > 0 && v < 0.01) return "<$0.01";
+  return `$${v.toFixed(2)}`;
+}

@@ -29,7 +29,7 @@
 use super::steps::{classify_command, truncate_chars};
 use super::{AgentEngine, AgentEvent, AgentRequest, LaunchSpec, common_env};
 use crate::store::config::Engine;
-use crate::store::runs::StepKind;
+use crate::store::runs::{RunUsage, StepKind};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -161,7 +161,28 @@ fn tool_step(name: &str, params: &Value) -> AgentEvent {
     }
 }
 
+/// `result.usage` 是整次会话的累计值（各步 `step_update.usage` 之和），只取这一处，免得重复计。
+/// `input_tokens` 本来就不含缓存命中（`total_tokens` = 输入 + 输出）。
+fn result_usage(r: &Value) -> Option<RunUsage> {
+    let u = &r["usage"];
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let usage = RunUsage {
+        input_tokens: n("input_tokens"),
+        output_tokens: n("output_tokens"),
+        cache_read_tokens: n("cache_read_tokens"),
+        ..Default::default()
+    };
+    (usage.total() > 0).then_some(usage)
+}
+
 fn parse_result(r: &Value) -> Vec<AgentEvent> {
+    // 用量排在结果之前（结果 / 错误总是最后一个事件）
+    let mut out: Vec<AgentEvent> = result_usage(r).map(AgentEvent::Usage).into_iter().collect();
+    out.extend(parse_result_text(r));
+    out
+}
+
+fn parse_result_text(r: &Value) -> Vec<AgentEvent> {
     let text = r["response"].as_str().unwrap_or("").trim();
     let status = r["status"].as_str().unwrap_or("");
     if status != "SUCCESS" {
@@ -193,6 +214,7 @@ mod tests {
             resume_session: resume.map(String::from),
             proxy: None,
             extra_writable_dirs: vec![],
+            extra_env: vec![],
         }
     }
 
@@ -224,6 +246,14 @@ mod tests {
             ]
         );
         assert_eq!(spec.args.last().unwrap(), "-p=", "-p= 必须在最后，否则会吞掉后面的选项");
+    }
+
+    #[test]
+    fn agy_result_usage_is_cumulative_and_counted_once() {
+        let ev = parse_all(&Agy, &fixture("agy-ok.jsonl"));
+        let u: Vec<&RunUsage> = ev.iter().filter_map(|e| if let AgentEvent::Usage(u) = e { Some(u) } else { None }).collect();
+        assert_eq!(u.len(), 1, "只取 result 里的累计值");
+        assert_eq!((u[0].input_tokens, u[0].output_tokens, u[0].cache_read_tokens), (14414, 1665, 157610));
     }
 
     #[test]

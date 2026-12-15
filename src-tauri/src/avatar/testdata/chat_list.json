@@ -1,0 +1,35 @@
+{
+  "ok": true,
+  "identity": "user",
+  "data": {
+    "chats": [
+      {
+        "chat_app_link": "https://applink.feishu.cn/client/chat/open?openChatId=oc_test_bot",
+        "chat_id": "oc_test_bot",
+        "chat_mode": "p2p",
+        "chat_status": "normal",
+        "external": false,
+        "name": "云文档助手",
+        "p2p_target_id": "ou_testbot",
+        "p2p_target_type": "bot",
+        "tenant_key": "tk_test"
+      },
+      {
+        "chat_app_link": "https://applink.feishu.cn/client/chat/open?openChatId=oc_test1",
+        "chat_id": "oc_test1",
+        "chat_mode": "p2p",
+        "chat_status": "normal",
+        "external": false,
+        "name": "张三",
+        "owner_id": "ou_test2",
+        "owner_id_type": "open_id",
+        "p2p_target_id": "ou_test2",
+        "p2p_target_type": "user",
+        "tenant_key": "tk_test"
+      }
+    ],
+    "has_more": true,
+    "page_token": "token_test"
+  },
+  "meta": { "pagination": { "complete": false, "pages": 1, "items": 2 } }
+}

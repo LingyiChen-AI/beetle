@@ -1,5 +1,5 @@
 // 数据统计：按时间范围（今天 / 近 7 天 / 近 30 天）和机器人筛选，展示 KPI（与上一周期对比）、每日趋势、
-// 机器人对比、按小时分布、群 / 触发人 Top 10、引擎占比、失败原因。数据来自后端 stats_overview。
+// 机器人对比、按小时分布、群 / 触发人 Top 10、引擎占比、失败原因、token 消耗（每日、按模型）。数据来自后端 stats_overview。
 import {
   Activity,
   AlertTriangle,
@@ -9,20 +9,22 @@ import {
   Bot,
   CircleCheck,
   Clock3,
+  Coins,
   Cpu,
   Database,
   Minus,
   RefreshCw,
   TrendingUp,
+  UserRound,
   Users,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { engineLabel, errText, statsOverview, type BotView, type StatsOverview, type StatsRange, type StatsTotals } from "../../api";
-import { fmtDur } from "../../format";
+import { fmtDur, fmtTokens, fmtUsd } from "../../format";
 import { PageHead } from "../common";
 import EChart from "../stats/EChart";
-import { botsOption, engineOption, hourlyOption, rankOption, trendOption, useChartColors } from "../stats/chartTheme";
+import { botsOption, engineOption, hourlyOption, rankOption, tokensOption, trendOption, useChartColors } from "../stats/chartTheme";
 import { EmptyState, LoadingState, Segmented, Select, Truncate, type SelectOption } from "../ui";
 
 const RANGES: { value: StatsRange; label: string }[] = [
@@ -65,7 +67,7 @@ function Delta({ trend, prevText }: { trend: Trend; prevText: string }) {
   );
 }
 
-function Kpi({ icon: Icon, label, value, sub, delta, testId }: { icon: LucideIcon; label: string; value: string; sub: ReactNode; delta: ReactNode; testId: string }) {
+function Kpi({ icon: Icon, label, value, sub, delta, testId }: { icon: LucideIcon; label: string; value: ReactNode; sub: ReactNode; delta: ReactNode; testId: string }) {
   return (
     <div className="card kpi" data-testid={testId}>
       <div className="k">
@@ -101,7 +103,7 @@ function Kpis({ s, range }: { s: StatsOverview; range: StatsRange }) {
   const p: StatsTotals = s.previous;
   const prevText = PREV_TEXT[range];
   return (
-    <div className="grid grid-cols-4" style={{ gap: 12 }}>
+    <div className="grid" style={{ gap: 12, gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}>
       <Kpi
         icon={Activity}
         label="运行数"
@@ -134,6 +136,32 @@ function Kpis({ s, range }: { s: StatsOverview; range: StatsRange }) {
         sub={t.runs ? `平均每次运行 ${(t.sql_count / t.runs).toFixed(1)} 次` : "按项目关联的数据源只读查询"}
         delta={<Delta trend={compare(t.sql_count, p.sql_count, "count")} prevText={prevText} />}
       />
+      <Kpi
+        icon={Coins}
+        label="Token 消耗"
+        testId="stat-tokens"
+        value={
+          t.total_tokens ? (
+            <>
+              {fmtTokens(t.total_tokens)}
+              {t.cost_usd > 0 && <span style={{ fontSize: 12, fontWeight: 500, color: "var(--muted)", marginLeft: 8 }}>约 {fmtUsd(t.cost_usd)}</span>}
+            </>
+          ) : (
+            "—"
+          )
+        }
+        sub={
+          t.total_tokens ? (
+            <span title={`输入 ${t.input_tokens.toLocaleString()} · 输出 ${t.output_tokens.toLocaleString()} · 缓存读 ${t.cache_read_tokens.toLocaleString()} · 缓存写 ${t.cache_write_tokens.toLocaleString()}`}>
+              输入 {fmtTokens(t.input_tokens)} · 输出 {fmtTokens(t.output_tokens)} · 缓存 {fmtTokens(t.cache_read_tokens + t.cache_write_tokens)}
+            </span>
+          ) : (
+            "升级后的新运行才有记录"
+          )
+        }
+        // token 多少没有好坏，涨跌只做中性提示
+        delta={<Delta trend={{ ...compare(t.total_tokens, p.total_tokens, "count"), good: null }} prevText={prevText} />}
+      />
     </div>
   );
 }
@@ -146,6 +174,7 @@ function Charts({ s, range, showBots }: { s: StatsOverview; range: StatsRange; s
   const groups = useMemo(() => rankOption(c, s.by_group, c.info), [c, s]);
   const senders = useMemo(() => rankOption(c, s.by_sender, c.series[2]), [c, s]);
   const engines = useMemo(() => engineOption(c, s.by_engine), [c, s]);
+  const tokens = useMemo(() => tokensOption(c, s.daily), [c, s]);
   const maxReason = Math.max(1, ...s.failure_reasons.map((r) => r.count));
   const bad = s.totals.failed + s.totals.timeout;
   const rankH = (n: number) => Math.max(120, n * 28 + 16);
@@ -172,6 +201,15 @@ function Charts({ s, range, showBots }: { s: StatsOverview; range: StatsRange; s
             <EChart option={hourly} height={Math.max(200, showBots ? rankH(s.by_bot.length) + 24 : 200)} ariaLabel="按小时分布" testId="chart-hourly" />
           </ChartCard>
         )}
+      </div>
+
+      <div className="grid" style={{ gridTemplateColumns: range === "today" ? "1fr" : "1fr 1.4fr", gap: 12 }}>
+        {range !== "today" && (
+          <ChartCard icon={Coins} title="每日 Token 消耗" hint="输入 + 输出 + 缓存读写">
+            <EChart option={tokens} height={Math.max(220, s.by_model.length * 36 + 60)} ariaLabel="每日 Token 消耗" testId="chart-tokens" />
+          </ChartCard>
+        )}
+        <ModelTable s={s} />
       </div>
 
       <div className="grid grid-cols-2" style={{ gap: 12 }}>
@@ -234,6 +272,7 @@ function Charts({ s, range, showBots }: { s: StatsOverview; range: StatsRange; s
                 <th style={{ textAlign: "right" }}>成功率</th>
                 <th style={{ textAlign: "right" }}>平均耗时</th>
                 <th style={{ textAlign: "right" }}>查库</th>
+                <th style={{ textAlign: "right" }}>Token</th>
               </tr>
             </thead>
             <tbody>
@@ -254,6 +293,9 @@ function Charts({ s, range, showBots }: { s: StatsOverview; range: StatsRange; s
                   <td className="mono nw" style={{ textAlign: "right", color: "var(--muted)" }}>
                     {b.sql_count}
                   </td>
+                  <td className="mono nw" style={{ textAlign: "right", color: "var(--muted)" }} title={b.cost_usd > 0 ? `约 ${fmtUsd(b.cost_usd)}` : undefined}>
+                    {b.total_tokens ? fmtTokens(b.total_tokens) : "—"}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -262,6 +304,79 @@ function Charts({ s, range, showBots }: { s: StatsOverview; range: StatsRange; s
         </div>
       </div>
     </>
+  );
+}
+
+/** 按模型的 token 消耗明细。没指定模型的显示「<引擎> 默认模型」。 */
+function ModelTable({ s }: { s: StatsOverview }) {
+  const max = Math.max(1, ...s.by_model.map((m) => m.total_tokens));
+  const num = { textAlign: "right" as const, color: "var(--muted)" };
+  return (
+    <div className="card min-w-0">
+      <div className="card-h">
+        <h3>
+          <Cpu />
+          按模型
+        </h3>
+        <span style={{ color: "var(--dim)", fontSize: 12 }}>
+          {s.totals.runs_with_usage < s.totals.runs ? `${s.totals.runs - s.totals.runs_with_usage} 次运行没有 token 记录（旧记录或没跑起来）` : "金额只有 Claude 会给"}
+        </span>
+      </div>
+      {s.by_model.length === 0 ? (
+        <EmptyState compact icon={Coins} title="还没有 token 记录" desc="升级后新的运行会记下模型和 token 消耗" />
+      ) : (
+        <div className="t-scroll">
+          <table className="t" data-testid="model-table">
+            <thead>
+              <tr>
+                <th>模型</th>
+                <th style={{ textAlign: "right" }}>运行</th>
+                <th style={{ textAlign: "right" }}>输入</th>
+                <th style={{ textAlign: "right" }}>输出</th>
+                <th style={{ textAlign: "right" }}>缓存读 / 写</th>
+                <th style={{ textAlign: "right", minWidth: 150 }}>合计</th>
+                <th style={{ textAlign: "right" }}>金额</th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.by_model.map((m) => (
+                <tr key={`${m.engine}/${m.model ?? ""}`}>
+                  <td style={{ maxWidth: 220 }}>
+                    <Truncate text={m.model ?? `${engineLabel(m.engine)} 默认模型`} mono={!!m.model} style={{ fontWeight: 500 }} />
+                    <div style={{ color: "var(--dim)", fontSize: 11 }}>{engineLabel(m.engine)}</div>
+                  </td>
+                  <td className="mono nw" style={num}>
+                    {m.runs}
+                  </td>
+                  <td className="mono nw" style={num}>
+                    {fmtTokens(m.input_tokens)}
+                  </td>
+                  <td className="mono nw" style={num}>
+                    {fmtTokens(m.output_tokens)}
+                  </td>
+                  <td className="mono nw" style={num}>
+                    {fmtTokens(m.cache_read_tokens)} / {fmtTokens(m.cache_write_tokens)}
+                  </td>
+                  <td className="nw" style={{ textAlign: "right" }}>
+                    <div className="flex items-center justify-end gap-2">
+                      <div className="prog" style={{ width: 60 }}>
+                        <i style={{ width: `${(m.total_tokens / max) * 100}%` }} />
+                      </div>
+                      <span className="mono" style={{ fontWeight: 600 }}>
+                        {fmtTokens(m.total_tokens)}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="mono nw" style={num}>
+                    {m.cost_usd > 0 ? fmtUsd(m.cost_usd) : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -290,6 +405,8 @@ export default function StatsPage({ views }: { views: BotView[] }) {
     () => [
       { value: "", label: "全部机器人", icon: BarChart3 },
       ...views.map((v) => ({ value: v.bot.id, label: v.bot.name, description: engineLabel(v.bot.engine), icon: Bot })),
+      // 分身不在机器人列表里，运行记录的 bot_id 固定是 avatar
+      ...(views.some((v) => v.bot.id === "avatar") ? [] : [{ value: "avatar", label: "分身", description: "替你回消息", icon: UserRound }]),
     ],
     [views],
   );
@@ -298,7 +415,7 @@ export default function StatsPage({ views }: { views: BotView[] }) {
     <>
       <PageHead
         title="数据统计"
-        sub="各机器人的运行量、成功率、耗时、查库次数与失败原因"
+        sub="各机器人的运行量、成功率、耗时、查库次数、token 消耗与失败原因"
         right={
           <>
             <Segmented ariaLabel="统计范围" size="md" value={range} onChange={setRange} options={RANGES} />

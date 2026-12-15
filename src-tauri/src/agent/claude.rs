@@ -8,11 +8,13 @@
 //! - `result`：最终结果。`is_error=false` 且 `result` 非空才是 Final；失败时 `is_error=true`，
 //!   文字在 `result`（API 错误）或 `errors[]`（如无效 `--resume` id 的 `error_during_execution`）。
 //! - 进程被杀 / 崩溃 = 没有 `result` 行 = 没有 Final（claude-no-result.jsonl）。
+//! - 模型取 `system/init` 的 `model`；token 和金额取 `result` 行的 `model_usage_since_last_result`
+//!   （旧版叫 `modelUsage`，按模型分开，含子代理用的模型，这里全部加总），都没有时退回 `usage` + `total_cost_usd`。
 
 use super::steps::{classify_command, truncate_chars};
 use super::{AgentEngine, AgentEvent, AgentRequest, LaunchSpec, common_env};
 use crate::store::config::Engine;
-use crate::store::runs::StepKind;
+use crate::store::runs::{RunUsage, StepKind};
 use serde_json::Value;
 use std::path::Path;
 
@@ -66,12 +68,17 @@ impl AgentEngine for Claude {
         };
         match v["type"].as_str().unwrap_or("") {
             "system" => {
-                if v["subtype"] == "init"
-                    && let Some(id) = v["session_id"].as_str()
-                {
-                    return vec![AgentEvent::Session(id.to_string())];
+                if v["subtype"] != "init" {
+                    return vec![];
                 }
-                vec![]
+                let mut out = Vec::new();
+                if let Some(id) = v["session_id"].as_str() {
+                    out.push(AgentEvent::Session(id.to_string()));
+                }
+                if let Some(m) = v["model"].as_str().map(str::trim).filter(|m| !m.is_empty()) {
+                    out.push(AgentEvent::Usage(RunUsage { model: Some(m.to_string()), ..Default::default() }));
+                }
+                out
             }
             "assistant" => parse_assistant(&v),
             "result" => parse_result(&v),
@@ -138,7 +145,42 @@ fn tool_step(name: &str, input: &Value) -> AgentEvent {
     }
 }
 
+/// `result` 行里的用量；全是 0 时返回 None（失败的 result 常常没有用量）。
+fn result_usage(v: &Value) -> Option<RunUsage> {
+    let n = |x: &Value| x.as_u64().unwrap_or(0);
+    let mut u = RunUsage::default();
+    let per_model = [&v["model_usage_since_last_result"], &v["modelUsage"]].into_iter().find_map(|m| m.as_object().filter(|o| !o.is_empty()));
+    if let Some(models) = per_model {
+        for m in models.values() {
+            u.input_tokens += n(&m["inputTokens"]);
+            u.output_tokens += n(&m["outputTokens"]);
+            u.cache_read_tokens += n(&m["cacheReadInputTokens"]);
+            u.cache_write_tokens += n(&m["cacheCreationInputTokens"]);
+            if let Some(c) = m["costUSD"].as_f64() {
+                u.cost_usd = Some(u.cost_usd.unwrap_or(0.0) + c);
+            }
+        }
+    } else {
+        let x = &v["usage"];
+        u.input_tokens = n(&x["input_tokens"]);
+        u.output_tokens = n(&x["output_tokens"]);
+        u.cache_read_tokens = n(&x["cache_read_input_tokens"]);
+        u.cache_write_tokens = n(&x["cache_creation_input_tokens"]);
+    }
+    if u.cost_usd.is_none() {
+        u.cost_usd = v["total_cost_usd"].as_f64().filter(|c| *c > 0.0);
+    }
+    (u.total() > 0 || u.cost_usd.is_some()).then_some(u)
+}
+
 fn parse_result(v: &Value) -> Vec<AgentEvent> {
+    // 用量排在结果之前（结果 / 错误总是最后一个事件）
+    let mut out: Vec<AgentEvent> = result_usage(v).map(AgentEvent::Usage).into_iter().collect();
+    out.extend(parse_result_text(v));
+    out
+}
+
+fn parse_result_text(v: &Value) -> Vec<AgentEvent> {
     let text = v["result"].as_str().unwrap_or("").trim();
     if v["is_error"].as_bool().unwrap_or(false) {
         let errors = v["errors"]
@@ -179,6 +221,7 @@ mod tests {
             resume_session: resume.map(String::from),
             proxy: None,
             extra_writable_dirs: vec![],
+            extra_env: vec![],
         }
     }
 
@@ -194,6 +237,26 @@ mod tests {
         // 只有一个 Final，且助手文本（含坏掉的那段）没有变成 Final
         assert_eq!(ev.iter().filter(|e| matches!(e, AgentEvent::Final(_))).count(), 1);
         assert!(ev.iter().any(|e| matches!(e, AgentEvent::Step { kind: StepKind::Thinking, .. })));
+    }
+
+    #[test]
+    fn claude_ok_fixture_reports_model_and_usage() {
+        let mut u = RunUsage::default();
+        for e in parse_all(&Claude, &fixture("claude-ok.jsonl")) {
+            if let AgentEvent::Usage(x) = e {
+                u.add(&x);
+            }
+        }
+        assert_eq!(u.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!((u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens), (6, 159, 85179, 66708));
+        assert!((u.cost_usd.unwrap() - 0.5539038).abs() < 1e-9);
+    }
+
+    #[test]
+    fn result_without_per_model_usage_falls_back_to_usage_field() {
+        let line = br#"{"type":"result","is_error":false,"result":"OK","total_cost_usd":0.12,"usage":{"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":5,"cache_creation_input_tokens":6}}"#;
+        let ev = Claude.parse_line(line);
+        assert!(matches!(&ev[..], [AgentEvent::Usage(u), AgentEvent::Final(_)] if u.total() == 18 && u.cost_usd == Some(0.12)), "{ev:?}");
     }
 
     #[test]
@@ -257,5 +320,14 @@ mod tests {
         let i = spec.args.iter().position(|x| x == "--model").expect("有 --model");
         assert_eq!(spec.args[i + 1], "opus");
         assert_eq!(&spec.args[spec.args.len() - 2..], ["--resume", "sid-1"]);
+    }
+
+    #[test]
+    fn extra_env_reaches_launch_spec() {
+        let spec = Claude.launch(
+            Path::new("claude"),
+            &AgentRequest { extra_env: vec![("GITEE_TOKEN".into(), "x".into())], ..req(None) },
+        );
+        assert!(spec.env.contains(&("GITEE_TOKEN".to_string(), "x".to_string())));
     }
 }

@@ -58,6 +58,7 @@ fn run_record(id: &str, bot_id: &str, started_at: i64) -> RunRecord {
         sql_count: 0,
         reply_message_id: None,
         sender_union_id: None,
+        usage: Default::default(),
     }
 }
 
@@ -550,8 +551,9 @@ fn list_local_skills_scans_claude_and_codex_dirs() {
     let got = list_local_skills_impl();
     let brief: Vec<(&str, &str, &str)> = got.iter().map(|s| (s.name.as_str(), s.location, s.description.as_str())).collect();
     assert_eq!(brief, [("alpha", "claude", ""), ("zeta", "claude", "查库技能"), ("my-sql", "codex", "Codex 里的")]);
+    assert!(got[0].dir.ends_with("alpha"), "{}", got[0].dir);
     let v = serde_json::to_value(&got[0]).unwrap();
-    assert_eq!(v, serde_json::json!({"name": "alpha", "location": "claude", "description": ""}));
+    assert_eq!(v, serde_json::json!({"name": "alpha", "location": "claude", "description": "", "dir": got[0].dir}));
 }
 
 #[test]

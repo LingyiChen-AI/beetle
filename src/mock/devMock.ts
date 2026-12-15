@@ -3,6 +3,13 @@
 // URL hash 可带 theme=dark|light|system、accent=green|blue|…（只影响 get_appearance 的初始值）。
 import type {
   Appearance,
+  AvatarConfig,
+  AvatarItem,
+  AvatarMode,
+  AvatarStats,
+  AvatarStatus,
+  GitPlatform,
+  ItemStatus,
   Bot,
   BotState,
   BotView,
@@ -280,6 +287,8 @@ function rec(id: string, time: string, g: Group, who: string, text: string, stat
     id, bot_id: "b1", chat_id: g.chat_id, group_name: g.name, trigger_message_id: `om_${id}`, sender_name: who, text,
     engine: "claude", engine_version: "2.1.42", session_id: null, status, started_at: started,
     finished_at: durS == null ? null : started + durS * 1000, final_reply: null, error: null, sql_count: sql, reply_message_id: null,
+    usage: durS == null ? { model: "claude-opus-5-5", input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: null }
+      : { model: "claude-opus-5-5", input_tokens: durS * 41, output_tokens: durS * 9, cache_read_tokens: durS * 820, cache_write_tokens: durS * 120, cost_usd: durS * 0.0021 },
     ...extra,
   };
 }
@@ -431,7 +440,7 @@ const localSkills = [
   { name: "my-sql", location: "claude", description: "经公司审批流程只读查生产库" },
   { name: "my-sql", location: "codex", description: "经公司审批流程只读查生产库" },
   { name: "mongo-reader", location: "claude", description: "只读查 MongoDB 集合" },
-  { name: "bug-hunt", location: "claude", description: "查 bug" },
+  { name: "bug-hunt", location: "claude", description: "查 bug", dir: "C:/Users/demo/.claude/skills/bug-hunt" },
 ];
 
 /** 模拟安装：逐行推 env-install-log，最后发 env-install-done 并把该项改成正常。 */
@@ -525,6 +534,24 @@ function statRuns(): MockStatRun[] {
   return out;
 }
 
+/** 假用量：按耗时估，Claude 带金额；Codex / agy 没有指定模型（引擎默认） */
+const mockUsage = (r: MockStatRun) => {
+  const k = r.status === "cancelled" ? 0 : r.dur / 1000;
+  const claude = r.engine === "claude";
+  return {
+    model: claude ? "claude-opus-5-5" : null,
+    input: Math.round(k * (claude ? 40 : 160)),
+    output: Math.round(k * 9),
+    cacheRead: Math.round(k * (claude ? 820 : 300)),
+    cacheWrite: Math.round(k * (claude ? 110 : 0)),
+    cost: claude ? k * 0.002 : 0,
+  };
+};
+const mockTok = (r: MockStatRun) => {
+  const u = mockUsage(r);
+  return u.input + u.output + u.cacheRead + u.cacheWrite;
+};
+
 function mockTotals(rs: MockStatRun[]) {
   const c = (st: MockStatRun["status"]) => rs.filter((r) => r.status === st).length;
   const replied = c("replied");
@@ -544,6 +571,13 @@ function mockTotals(rs: MockStatRun[]) {
     avg_duration_ms: durs.length ? Math.round(durs.reduce((s, x) => s + x, 0) / durs.length) : 0,
     p90_duration_ms: durs.length ? durs[Math.max(0, Math.ceil(durs.length * 0.9) - 1)] : 0,
     sql_count: rs.reduce((s, r) => s + r.sql, 0),
+    input_tokens: rs.reduce((s, r) => s + mockUsage(r).input, 0),
+    output_tokens: rs.reduce((s, r) => s + mockUsage(r).output, 0),
+    cache_read_tokens: rs.reduce((s, r) => s + mockUsage(r).cacheRead, 0),
+    cache_write_tokens: rs.reduce((s, r) => s + mockUsage(r).cacheWrite, 0),
+    total_tokens: rs.reduce((s, r) => s + mockTok(r), 0),
+    cost_usd: rs.reduce((s, r) => s + mockUsage(r).cost, 0),
+    runs_with_usage: rs.filter((r) => mockTok(r) > 0).length,
   };
 }
 
@@ -590,12 +624,13 @@ function mockStats(range: "today" | "7d" | "30d", botId: string | null) {
         replied: rs.filter((r) => r.status === "replied").length,
         failed: rs.filter((r) => r.status === "failed").length,
         timeout: rs.filter((r) => r.status === "timeout").length,
+        tokens: rs.reduce((s, r) => s + mockTok(r), 0),
       };
     }),
     by_bot: bots
       .map((b) => {
         const t = mockTotals(cur.filter((r) => r.bot_id === b.id));
-        return { bot_id: b.id, name: b.name, runs: t.runs, replied: t.replied, success_rate: t.success_rate, avg_duration_ms: t.avg_duration_ms, sql_count: t.sql_count };
+        return { bot_id: b.id, name: b.name, runs: t.runs, replied: t.replied, success_rate: t.success_rate, avg_duration_ms: t.avg_duration_ms, sql_count: t.sql_count, total_tokens: t.total_tokens, cost_usd: t.cost_usd };
       })
       .filter((b) => b.runs > 0)
       .sort((x, y) => y.runs - x.runs),
@@ -610,6 +645,14 @@ function mockStats(range: "today" | "7d" | "30d", botId: string | null) {
       .sort((x, y) => y.count - x.count)
       .slice(0, 5),
     hourly,
+    by_model: (["claude", "codex", "agy"] as const)
+      .map((e) => {
+        const rs = cur.filter((r) => r.engine === e && mockTok(r) > 0);
+        const t = mockTotals(rs);
+        return { engine: e, model: e === "claude" ? "claude-opus-5-5" : null, runs: rs.length, input_tokens: t.input_tokens, output_tokens: t.output_tokens, cache_read_tokens: t.cache_read_tokens, cache_write_tokens: t.cache_write_tokens, total_tokens: t.total_tokens, cost_usd: t.cost_usd };
+      })
+      .filter((m) => m.runs > 0)
+      .sort((x, y) => y.total_tokens - x.total_tokens),
   };
 }
 
@@ -628,8 +671,222 @@ function setState(id: string, s: BotState) {
   emit("bot-state", { bot_id: id, state: s });
 }
 
+// ───────────── 分身示例数据（照 docs/mockups/avatar.html 的 P4） ─────────────
+const avatarConfig: AvatarConfig = {
+  bot: {
+    id: "avatar", name: "分身", app_id: "cli_a7f31c9e2b99d01d", engine: "claude", start_with_client: true,
+    timeout_minutes: 10, concurrency: 2, template: "avatar", skills: ["my-skill", "bug-hunt"], extra_deny: [],
+    auto_onboard: false, groups: [],
+  },
+  main_skill: "my-skill",
+  mode: "assist",
+  watch_p2p: true,
+  watch_at_me: true,
+  groups: [{ chat_id: "oc_a1b2c3d4e5f60718", name: "工单培训&答疑交流群" }, { chat_id: "oc_b2c3d4e5f6071829", name: "FreeClaw 产研群" }],
+  ignore_users: [{ union_id: "on_demo_robot", name: "构建通知机器人" }],
+  abilities: { write: false, code_mr: false, git_credentials: [] },
+  categories: [
+    { key: "prog", name: "问进度", desc: "问某件事做到哪了、什么时候好", auto: true, locked: false },
+    { key: "link", name: "要文档 / 链接", desc: "要文档、链接、账号地址、表格", auto: true, locked: false },
+    { key: "ok", name: "简单确认 / 打招呼", desc: "只需要「收到 / 好的 / 我看下」的", auto: true, locked: false },
+    { key: "bug", name: "问 bug / 查问题", desc: "报 bug、问为啥报错、数据对不上", auto: false, locked: false },
+    { key: "req", name: "需求 / 排期", desc: "提需求、问排期、加活", auto: false, locked: false },
+    { key: "release", name: "发版 / 上线", desc: "发版、上线、回滚", auto: false, locked: true },
+  ],
+  hard_keywords: ["发版", "上线", "回滚", "删除", "撤回", "审批", "合同", "金额", "付款", "报价"],
+  min_confidence: 0.8,
+};
+let avatarMode: AvatarMode = avatarConfig.mode;
+const mkItem = (p: Partial<AvatarItem> & Pick<AvatarItem, "id" | "sender_name" | "msg_text" | "status">): AvatarItem => ({
+  run_id: null, chat_id: "oc_p2p_demo", chat_name: "", chat_type: "p2p", sender_union_id: `on_${p.id}`,
+  received_at: at("10:00"), category: null, confidence: null, conclusion: "", draft: "", final_text: "", edited: false,
+  reason: "", sent_msg_id: null, decided_at: null, created_at: at("10:00"), writes: [], root_msg_id: "", ...p,
+});
+const avatarItems: AvatarItem[] = [
+  mkItem({
+    id: "a", sender_name: "李雷", msg_text: "工单那个导出 excel 一直转圈，是不是后端挂了？客户在催", status: "pending",
+    received_at: at("10:31"), created_at: at("10:31"), category: "bug", confidence: 0.92, run_id: "av-r-a",
+    conclusion: "导出超时，不是后端挂了。ExportService.export 一次拉全量 3.2 万行，超过网关 60 秒。临时办法：缩短时间范围；根治：改分批导出。",
+    draft: "后端没挂，是导出接口一次拉全量超时了（单次 3 万多行）。先让客户把时间范围缩到一个月内导，我这边今天改成分批导出哈",
+    reason: "「问 bug / 查问题」设的是要确认",
+  }),
+  mkItem({
+    id: "b", sender_name: "韩梅梅", msg_text: "@李明 今晚能发个版把导出修了吗？", status: "pending", chat_type: "group",
+    chat_id: "oc_a1b2c3d4e5f60718", chat_name: "工单培训&答疑交流群", root_msg_id: "om_demo_b",
+    received_at: at("10:18"), created_at: at("10:18"), category: "release", confidence: 0.88, run_id: "av-r-b",
+    conclusion: "涉及发版，分身不替你答应。当前 release/1.8 上有 2 个未发版提交，都和导出无关。",
+    draft: "今晚发不了哈，导出的修复还没做完，明天下午给你个时间", reason: "提到「发版」，一律等你确认",
+  }),
+  mkItem({
+    id: "c", sender_name: "王工", msg_text: "下周排期能不能塞一个工单批量指派的需求？产品那边要", status: "pending",
+    received_at: at("09:57"), created_at: at("09:57"), category: "req", confidence: 0.81, run_id: "av-r-c",
+    conclusion: "下周已排 5 个需求，约 32 人天，基本排满。",
+    draft: "下周排满了，批量指派最早排到下下周，你让产品先在飞书项目上提个需求我排一下",
+    reason: "「需求 / 排期」设的是要确认",
+  }),
+  mkItem({
+    id: "d", sender_name: "孙七", msg_text: "@李明 拼多多客户端打包好了吗", status: "processing", chat_type: "group",
+    chat_id: "oc_b2c3d4e5f6071829", chat_name: "FreeClaw 产研群", root_msg_id: "om_demo_d",
+    received_at: at("10:40"), created_at: at("10:40"), run_id: "av-r-d",
+  }),
+  mkItem({
+    id: "e", sender_name: "小周", msg_text: "多维表格链接发我下", status: "auto_sent", received_at: at("10:12"),
+    created_at: at("10:12"), decided_at: at("10:12:41"), category: "link", confidence: 0.97, run_id: "av-r-e",
+    conclusion: "找到「智能工单 问题记录」多维表格，直接发了链接。", final_text: "https://example.feishu.cn/base/TD8y… 这个哈",
+    sent_msg_id: "om_demo_e", reason: "「要文档 / 链接」设的是自动发，把握 97%",
+  }),
+  mkItem({
+    id: "f", sender_name: "赵六", msg_text: "@李明 xcode 那个 PR 审到哪了", status: "auto_sent", chat_type: "group",
+    chat_id: "oc_c3d4e5f607182930", chat_name: "研发二部", root_msg_id: "om_demo_f",
+    received_at: at("10:05"), created_at: at("10:05"), decided_at: at("10:06:05"), category: "prog", confidence: 0.94, run_id: "av-r-f",
+    conclusion: "PR #1 已审完，有 3 条评论待作者处理。", final_text: "审完了，提了 3 个问题在 PR 上，你改完我再看一下",
+    sent_msg_id: "om_demo_f2", reason: "「问进度」设的是自动发，把握 94%",
+  }),
+  mkItem({
+    id: "g", sender_name: "李雷", msg_text: "测试环境登录一直报 401", status: "sent", edited: true,
+    received_at: at("09:48"), created_at: at("09:48"), decided_at: at("09:52:01"), category: "bug", confidence: 0.9, run_id: "av-r-g",
+    conclusion: "auth 服务 issuer 配置被改，和网关不一致。", draft: "是 token 配置不一致导致的",
+    final_text: "token 服务的配置被人改了，我恢复了，你再试下", sent_msg_id: "om_demo_g", reason: "你确认后发出（改过）",
+  }),
+];
+type AvatarRawStep = [string, string, string, string?];
+const AVATAR_STEPS: Record<string, AvatarRawStep[]> = {
+  a: [
+    ["10:31:05", "think", "归类：问 bug / 查问题", "把握 92%。「问 bug」设的是要确认，处理完等你点发送"],
+    ["10:31:12", "synccode", "同步 woadmin 最新 release 代码", "git fetch origin && git checkout release/1.8  (a3f9c21)"],
+    ["10:31:48", "sql", "查生产日志", "近 1 小时导出接口超时 18 次，都在 60 秒左右"],
+    ["10:32:30", "tool", "定位代码", "src/service/export.go:88 一次查全量，没有分页"],
+    ["10:32:45", "think", "拟回复", "用 my-skill 的口吻：短、口语、先说结论"],
+  ],
+  b: [
+    ["10:18:04", "think", "归类：发版 / 上线", "把握 88%"],
+    ["10:18:04", "stop", "命中「一律等你确认」", "消息里提到「发版」，不管什么模式都不自动发"],
+    ["10:18:30", "tool", "查待发版改动", "release/1.8 上有 2 个未发版提交，都和导出无关"],
+  ],
+  c: [
+    ["09:57:06", "think", "归类：需求 / 排期", "把握 81%"],
+    ["09:57:40", "tool", "查下周排期", "飞书项目里下周已排 5 个需求，约 32 人天"],
+  ],
+  d: [
+    ["10:40:03", "think", "归类：问进度", "把握 95%。「问进度」设的是自动发"],
+    ["10:40:20", "tool", "查打包流水线", "最近一次构建 10:22 开始，还在跑"],
+  ],
+  e: [
+    ["10:12:04", "think", "归类：要文档 / 链接", "把握 97%。「要文档 / 链接」设的是自动发"],
+    ["10:12:20", "tool", "找链接", "最近会话里提到的「多维表格」：智能工单 问题记录"],
+    ["10:12:41", "reply", "以你的名义发出", "发送成功，已回读核对"],
+  ],
+  f: [
+    ["10:05:03", "think", "归类：问进度", "把握 94%。「问进度」设的是自动发"],
+    ["10:05:30", "tool", "查 PR 状态", "gitee PR #1：审查完成，3 条评论未解决"],
+    ["10:06:05", "reply", "以你的名义发出", "发送成功，已回读核对"],
+  ],
+  g: [
+    ["09:48:05", "think", "归类：问 bug / 查问题", "把握 90%"],
+    ["09:49:30", "sql", "查测试环境日志", "auth 服务 issuer 配置和网关不一致"],
+    ["09:52:01", "reply", "你改了回复后点了发送", "原稿：「是 token 配置不一致导致的」"],
+  ],
+};
+const avatarSteps = (id: string): StepRecord[] =>
+  (AVATAR_STEPS[id] ?? []).map(([t, kind, title, detail], i) => ({
+    run_id: `av-r-${id}`, seq: i + 1, at: at(t), kind, title, detail: detail ?? "", duration_ms: null,
+  }));
+const avatarTab: Record<string, ItemStatus[]> = {
+  pending: ["pending"],
+  running: ["processing"],
+  done: ["auto_sent", "sent", "self_replied", "send_error", "failed"],
+  ignored: ["ignored"],
+};
+const avatarStatusNow = (): AvatarStatus => ({
+  running: avatarMode !== "off", mode: avatarMode, bot_connected: avatarMode !== "off", poll_error: null, missing_scopes: [],
+});
+function avatarUpdate(id: string, patch: Partial<AvatarItem>): AvatarItem {
+  const it = avatarItems.find((x) => x.id === id);
+  if (!it) throw `事项不存在：${id}`;
+  Object.assign(it, patch);
+  emit("avatar-item-updated", structuredClone(it));
+  return structuredClone(it);
+}
+
 export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promise<unknown> {
   switch (cmd) {
+    case "avatar_get_config":
+      return delay(structuredClone({ ...avatarConfig, mode: avatarMode }));
+    case "avatar_save_config": {
+      const cfg = a.cfg as AvatarConfig;
+      Object.assign(avatarConfig, structuredClone(cfg));
+      avatarMode = cfg.mode;
+      emit("avatar-status", avatarStatusNow());
+      return delay(undefined);
+    }
+    case "avatar_set_mode": {
+      avatarMode = a.mode as AvatarMode;
+      avatarConfig.mode = avatarMode;
+      emit("avatar-status", avatarStatusNow());
+      return delay(undefined);
+    }
+    case "avatar_status":
+      return delay(avatarStatusNow());
+    case "avatar_stats": {
+      const pend = avatarItems.filter((x) => x.status === "pending");
+      const stats: AvatarStats = {
+        pending: pend.length,
+        oldest_pending_ms: pend.length ? Date.now() - Math.min(...pend.map((x) => x.received_at)) : null,
+        auto_sent_today: avatarItems.filter((x) => x.status === "auto_sent").length + 21,
+        auto_by_category: [["link", 11], ["prog", 8], ["ok", 4]],
+        done_today: 23,
+        sent_after_confirm_today: avatarItems.filter((x) => x.status === "sent").length,
+        ignored_today: avatarItems.filter((x) => x.status === "ignored").length + 5,
+        avg_process_ms: 62_000,
+        edited_today: avatarItems.filter((x) => x.edited).length,
+      };
+      return delay(stats);
+    }
+    case "avatar_list": {
+      const want = avatarTab[a.tab as string] ?? [];
+      const before = (a.before as number | null) ?? Infinity;
+      return delay(
+        structuredClone(
+          avatarItems.filter((x) => want.includes(x.status) && x.created_at < before).sort((p, q) => q.created_at - p.created_at),
+        ),
+      );
+    }
+    case "avatar_get": {
+      const it = avatarItems.find((x) => x.id === a.id);
+      return delay(it ? [structuredClone(it), avatarSteps(it.id)] : null);
+    }
+    case "avatar_send": {
+      const it = avatarItems.find((x) => x.id === a.id);
+      const text = a.text as string;
+      return delay(
+        avatarUpdate(a.id as string, {
+          status: "sent", final_text: text, edited: text !== (it?.draft ?? ""), decided_at: Date.now(), sent_msg_id: `om_mock_${Date.now()}`,
+        }),
+      );
+    }
+    case "avatar_ignore":
+      avatarUpdate(a.id as string, { status: "ignored", reason: "你选择忽略", decided_at: Date.now() });
+      return delay(undefined);
+    case "avatar_self_reply":
+      avatarUpdate(a.id as string, { status: "self_replied", reason: "你已自己回复", decided_at: Date.now() });
+      return delay(undefined);
+    case "avatar_set_category_auto": {
+      if (a.key === "release") throw "发版 / 上线一律确认，不能改";
+      const c = avatarConfig.categories.find((x) => x.key === a.key);
+      if (c) c.auto = a.auto as boolean;
+      return delay(undefined);
+    }
+    case "avatar_save_git_key": {
+      const platform = a.platform as GitPlatform;
+      const host = a.host as string;
+      const list = avatarConfig.abilities.git_credentials;
+      if (!list.some((g) => g.platform === platform && g.host === host)) list.push({ platform, host, source: { type: "keyring" } });
+      return delay(undefined);
+    }
+    case "avatar_check_creds":
+      return delay([] as string[]);
+    case "avatar_check_identity":
+      return delay(["李明", []] as [string, string[]]);
     case "list_bots":
       return delay(new URLSearchParams(window.location.hash.replace(/^#/, "")).has("empty") ? [] : botViews());
     case "start_bot": {

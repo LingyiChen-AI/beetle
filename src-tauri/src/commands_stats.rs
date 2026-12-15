@@ -74,6 +74,16 @@ pub struct Totals {
     pub p90_duration_ms: u64,
     /// 查库总次数
     pub sql_count: u64,
+    /// token：输入（不含缓存命中）/ 输出 / 缓存读 / 缓存写，以及四类合计
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_tokens: u64,
+    /// 引擎给了金额的运行（目前只有 Claude）的金额合计，美元
+    pub cost_usd: f64,
+    /// 有 token 记录的运行数（旧记录、没跑起来的没有）
+    pub runs_with_usage: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -86,6 +96,8 @@ pub struct DayPoint {
     pub replied: u32,
     pub failed: u32,
     pub timeout: u32,
+    /// 这一天的 token 合计
+    pub tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -98,6 +110,22 @@ pub struct BotRow {
     pub success_rate: f64,
     pub avg_duration_ms: u64,
     pub sql_count: u64,
+    pub total_tokens: u64,
+    pub cost_usd: f64,
+}
+
+/// 按模型的 token 消耗。`model` 为 None = 没指定模型（引擎默认）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelRow {
+    pub engine: String,
+    pub model: Option<String>,
+    pub runs: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_tokens: u64,
+    pub cost_usd: f64,
 }
 
 /// 群 / 触发人排行的一项。
@@ -138,6 +166,8 @@ pub struct StatsOverview {
     pub failure_reasons: Vec<ReasonRow>,
     /// 0–23 点每小时的运行数（本地时间）
     pub hourly: Vec<u32>,
+    /// 按模型的 token 消耗，按合计倒序
+    pub by_model: Vec<ModelRow>,
 }
 
 /// 聚合用到的列。
@@ -154,6 +184,18 @@ pub struct StatRow {
     pub finished_at: Option<i64>,
     pub sql_count: i64,
     pub error: Option<String>,
+    pub model: Option<String>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub cost_usd: Option<f64>,
+}
+
+impl StatRow {
+    fn tokens(&self) -> u64 {
+        [self.input_tokens, self.output_tokens, self.cache_read_tokens, self.cache_write_tokens].iter().map(|x| (*x).max(0) as u64).sum()
+    }
 }
 
 /// 统计窗口：当前周期 [start_ms, end_ms)，上一周期 [prev_start_ms, prev_end_ms)，以及当前周期每天的 0 点。
@@ -249,6 +291,13 @@ pub fn totals(rows: &[&StatRow]) -> Totals {
         avg_duration_ms: avg(&durations),
         p90_duration_ms: p90(&durations),
         sql_count: rows.iter().map(|r| r.sql_count.max(0) as u64).sum(),
+        input_tokens: rows.iter().map(|r| r.input_tokens.max(0) as u64).sum(),
+        output_tokens: rows.iter().map(|r| r.output_tokens.max(0) as u64).sum(),
+        cache_read_tokens: rows.iter().map(|r| r.cache_read_tokens.max(0) as u64).sum(),
+        cache_write_tokens: rows.iter().map(|r| r.cache_write_tokens.max(0) as u64).sum(),
+        total_tokens: rows.iter().map(|r| r.tokens()).sum(),
+        cost_usd: rows.iter().filter_map(|r| r.cost_usd).sum(),
+        runs_with_usage: rows.iter().filter(|r| r.tokens() > 0).count() as u32,
     }
 }
 
@@ -298,13 +347,14 @@ pub fn aggregate(rows: &[StatRow], prev: &[StatRow], w: &Window, bot_id: Option<
     let mut daily: Vec<DayPoint> = w
         .days
         .iter()
-        .map(|(d, ms)| DayPoint { day: format!("{:02}-{:02}", d.month(), d.day()), start_ms: *ms, runs: 0, replied: 0, failed: 0, timeout: 0 })
+        .map(|(d, ms)| DayPoint { day: format!("{:02}-{:02}", d.month(), d.day()), start_ms: *ms, runs: 0, replied: 0, failed: 0, timeout: 0, tokens: 0 })
         .collect();
     let mut hourly = vec![0u32; 24];
     for r in &cur {
         let i = starts.partition_point(|s| *s <= r.started_at).saturating_sub(1);
         if let Some(p) = daily.get_mut(i) {
             p.runs += 1;
+            p.tokens += r.tokens();
             match r.status.as_str() {
                 "replied" => p.replied += 1,
                 "failed" => p.failed += 1,
@@ -332,6 +382,8 @@ pub fn aggregate(rows: &[StatRow], prev: &[StatRow], w: &Window, bot_id: Option<
                 success_rate: t.success_rate,
                 avg_duration_ms: t.avg_duration_ms,
                 sql_count: t.sql_count,
+                total_tokens: t.total_tokens,
+                cost_usd: t.cost_usd,
             }
         })
         .collect();
@@ -358,6 +410,31 @@ pub fn aggregate(rows: &[StatRow], prev: &[StatRow], w: &Window, bot_id: Option<
     failure_reasons.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.reason.cmp(&b.reason)));
     failure_reasons.truncate(REASON_TOP);
 
+    // 按模型（同一模型名在不同引擎下分开算）
+    let mut models: HashMap<(String, Option<String>), Vec<&StatRow>> = HashMap::new();
+    for r in cur.iter().filter(|r| r.tokens() > 0) {
+        let m = r.model.clone().filter(|m| !m.trim().is_empty());
+        models.entry((r.engine.clone(), m)).or_default().push(*r);
+    }
+    let mut by_model: Vec<ModelRow> = models
+        .into_iter()
+        .map(|((engine, model), rs)| {
+            let t = totals(&rs);
+            ModelRow {
+                engine,
+                model,
+                runs: t.runs,
+                input_tokens: t.input_tokens,
+                output_tokens: t.output_tokens,
+                cache_read_tokens: t.cache_read_tokens,
+                cache_write_tokens: t.cache_write_tokens,
+                total_tokens: t.total_tokens,
+                cost_usd: t.cost_usd,
+            }
+        })
+        .collect();
+    by_model.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.model.cmp(&b.model)));
+
     StatsOverview {
         range: w.range.as_str().into(),
         bot_id: bot_id.map(str::to_string),
@@ -372,6 +449,7 @@ pub fn aggregate(rows: &[StatRow], prev: &[StatRow], w: &Window, bot_id: Option<
         by_engine,
         failure_reasons,
         hourly,
+        by_model,
     }
 }
 
@@ -383,7 +461,8 @@ fn db_err(e: rusqlite::Error) -> String {
 pub fn load_rows(conn: &Connection, from: i64, to: i64, bot_id: Option<&str>) -> Result<Vec<StatRow>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT bot_id, chat_id, group_name, sender_name, sender_union_id, engine, status, started_at, finished_at, sql_count, error \
+            "SELECT bot_id, chat_id, group_name, sender_name, sender_union_id, engine, status, started_at, finished_at, sql_count, error, \
+             model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd \
              FROM runs WHERE started_at >= ?1 AND started_at < ?2 AND (?3 IS NULL OR bot_id = ?3)",
         )
         .map_err(db_err)?;
@@ -400,6 +479,12 @@ pub fn load_rows(conn: &Connection, from: i64, to: i64, bot_id: Option<&str>) ->
             finished_at: r.get(8)?,
             sql_count: r.get(9)?,
             error: r.get(10)?,
+            model: r.get(11)?,
+            input_tokens: r.get(12)?,
+            output_tokens: r.get(13)?,
+            cache_read_tokens: r.get(14)?,
+            cache_write_tokens: r.get(15)?,
+            cost_usd: r.get(16)?,
         })
     })
     .map_err(db_err)?
@@ -419,7 +504,9 @@ pub fn stats_impl(conn: &Connection, w: &Window, bot_id: Option<&str>, names: &H
 pub async fn stats_overview(range: String, bot_id: Option<String>) -> Result<StatsOverview, String> {
     blocking(move || {
         let range = StatsRange::parse(&range)?;
-        let names: HashMap<String, String> = config::load()?.bots.into_iter().map(|b| (b.id, b.name)).collect();
+        let mut names: HashMap<String, String> = config::load()?.bots.into_iter().map(|b| (b.id, b.name)).collect();
+        // 分身不在机器人列表里，运行记录的 bot_id 是固定的 avatar
+        names.entry(crate::store::avatar_config::AVATAR_BOT_ID.to_string()).or_insert_with(|| "分身".into());
         let conn = Connection::open_with_flags(runs_db_path(), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(|e| format!("打开运行记录失败：{e}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db_err)?;
@@ -463,6 +550,7 @@ mod tests {
             sql_count: sql,
             reply_message_id: None,
             sender_union_id: Some(format!("on_{who}")),
+            usage: Default::default(),
         }
     }
 
@@ -621,6 +709,56 @@ mod tests {
     }
 
     #[test]
+    fn tokens_by_total_day_bot_and_model() {
+        use crate::store::runs::RunUsage;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.db");
+        let store = RunStore::open(&path).unwrap();
+        let d0 = local_day_start(today());
+        let d1 = local_day_start(today() - Span::days(1));
+        let u = |model: Option<&str>, i: u64, o: u64, cr: u64, cw: u64, cost: Option<f64>| RunUsage { model: model.map(str::to_string), input_tokens: i, output_tokens: o, cache_read_tokens: cr, cache_write_tokens: cw, cost_usd: cost };
+        let mut runs = [
+            rec("a", "b1", "oc_1", "张三", Engine::Claude, RunStatus::Replied, d0 + 9 * H, Some(1000), 0, None),
+            rec("b", "b1", "oc_1", "张三", Engine::Claude, RunStatus::Replied, d1 + 9 * H, Some(1000), 0, None),
+            rec("c", "b2", "oc_2", "李四", Engine::Codex, RunStatus::Failed, d0 + 10 * H, Some(1000), 0, None),
+            rec("d", "b2", "oc_2", "李四", Engine::Codex, RunStatus::Replied, d0 + 11 * H, Some(1000), 0, None),
+            // 旧记录：没有用量，不进按模型、不算「有用量的运行」
+            rec("e", "b2", "oc_2", "李四", Engine::Codex, RunStatus::Replied, d0 + 12 * H, Some(1000), 0, None),
+        ];
+        runs[0].usage = u(Some("claude-opus-5-5"), 10, 20, 300, 40, Some(0.5));
+        runs[1].usage = u(Some("claude-opus-5-5"), 1, 2, 3, 4, Some(0.25));
+        runs[2].usage = u(None, 100, 5, 0, 0, None);
+        runs[3].usage = u(None, 50, 5, 10, 0, None);
+        for r in &runs {
+            store.insert_run(r).unwrap();
+        }
+        drop(store);
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let now = d0 + 15 * H;
+        let w7 = window(StatsRange::Days7, today(), now);
+
+        let s = stats_impl(&conn, &w7, None, &names()).unwrap();
+        let t = &s.totals;
+        assert_eq!((t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_write_tokens), (161, 32, 313, 44));
+        assert_eq!(t.total_tokens, 550);
+        assert!((t.cost_usd - 0.75).abs() < 1e-9);
+        assert_eq!(t.runs_with_usage, 4);
+        assert_eq!(s.daily.last().unwrap().tokens, 370 + 105 + 65);
+        assert_eq!(s.daily[s.daily.len() - 2].tokens, 10);
+        let b1 = s.by_bot.iter().find(|b| b.bot_id == "b1").unwrap();
+        assert_eq!(b1.total_tokens, 380);
+        // 按模型：claude 的 380 在前；codex 没指定模型的归为一行
+        assert_eq!(s.by_model.len(), 2);
+        assert_eq!((s.by_model[0].engine.as_str(), s.by_model[0].model.as_deref(), s.by_model[0].runs, s.by_model[0].total_tokens), ("claude", Some("claude-opus-5-5"), 2, 380));
+        assert_eq!((s.by_model[1].engine.as_str(), s.by_model[1].model.as_deref(), s.by_model[1].runs, s.by_model[1].total_tokens), ("codex", None, 2, 170));
+
+        // 按机器人筛选
+        let s2 = stats_impl(&conn, &w7, Some("b2"), &names()).unwrap();
+        assert_eq!(s2.totals.total_tokens, 170);
+        assert_eq!(s2.by_model.len(), 1);
+    }
+
+    #[test]
     fn top_lists_are_capped() {
         let w = window(StatsRange::Today, today(), local_day_start(today()) + 20 * H);
         let rows: Vec<StatRow> = (0..15)
@@ -636,6 +774,12 @@ mod tests {
                 finished_at: Some(w.start_ms + i as i64 * H + 1000),
                 sql_count: 0,
                 error: None,
+                model: None,
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: None,
             })
             .collect();
         let s = aggregate(&rows, &[], &w, None, &HashMap::new());

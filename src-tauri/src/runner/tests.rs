@@ -69,6 +69,7 @@ fn input(engine: Engine) -> RunInput {
         ctx,
         resume: None,
         sender_union_id: Some("on_sender_7".into()),
+        extra_env: vec![],
     }
 }
 
@@ -253,6 +254,7 @@ async fn queued_record_is_taken_over_by_run() {
         sql_count: 0,
         reply_message_id: None,
         sender_union_id: Some("on_sender_7".into()),
+        usage: Default::default(),
     };
     env.store.insert_run(&queued).unwrap();
     let (rec, out, _) = run(inp, &deps, CancellationToken::new()).await;

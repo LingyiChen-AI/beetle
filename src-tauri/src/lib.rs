@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agy_guard;
+pub mod avatar;
 pub mod bitable;
 pub mod catalog;
 pub mod commands;
@@ -149,6 +150,20 @@ pub fn run() {
             feishu::registration::feishu_cancel_create_app,
             updater::update_status, updater::check_update, updater::install_update, updater::install_update_now,
             commands_stats::stats_overview, commands_catalog_view::catalog_files, commands_catalog_view::catalog_read_file,
+            avatar::commands::avatar_get_config,
+            avatar::commands::avatar_save_config,
+            avatar::commands::avatar_set_mode,
+            avatar::commands::avatar_status,
+            avatar::commands::avatar_stats,
+            avatar::commands::avatar_list,
+            avatar::commands::avatar_get,
+            avatar::commands::avatar_send,
+            avatar::commands::avatar_ignore,
+            avatar::commands::avatar_self_reply,
+            avatar::commands::avatar_set_category_auto,
+            avatar::commands::avatar_save_git_key,
+            avatar::commands::avatar_check_creds,
+            avatar::commands::avatar_check_identity,
         ])
         .setup(|app| {
             use tauri::Manager;
@@ -166,10 +181,42 @@ pub fn run() {
                 node: platform::locate::find("node").unwrap_or_else(|| "node".into()),
             };
             let events = std::sync::Arc::new(commands::TauriSink { app: handle.clone() });
-            let deps = supervisor::SupervisorDeps::production(store.clone(), interpreters, events);
+            let deps = supervisor::SupervisorDeps::production(store.clone(), interpreters, events.clone());
+            // 分身：事项库在数据目录，AI 运行记录和普通机器人共用 runs.db；复用同一套 runner 和飞书传输层。
+            // 事项库打不开只禁用分身（命令返回原因），不影响应用启动。
+            let avatar_parts = match avatar::store::AvatarStore::open(platform::paths::data_dir().join("avatar.db")) {
+                Ok(s) => {
+                    let avatar_store = std::sync::Arc::new(s);
+                    let avatar_service = avatar::service::AvatarService::new(avatar::service::AvatarDeps {
+                        store: avatar_store.clone(),
+                        runner: deps.runner.clone(),
+                        lark: std::sync::Arc::new(avatar::lark::SystemAvatarLark),
+                        transport: deps.transport.clone(),
+                        events: events.clone(),
+                        clock: std::sync::Arc::new(avatar::commands::now_ms),
+                    });
+                    Ok((avatar_service, avatar_store))
+                }
+                Err(e) => {
+                    eprintln!("beetle: 分身数据库打不开，分身不可用：{e}");
+                    Err(e)
+                }
+            };
             // Supervisor::new 要在 tokio 运行时里调用；它启动时已清理遗留运行和 30 天前的记录。
             let supervisor = tauri::async_runtime::block_on(async { supervisor::Supervisor::new(deps) });
             app.manage(commands::AppState { supervisor: supervisor.clone(), store });
+            match avatar_parts {
+                Ok((avatar_service, avatar_store)) => {
+                    app.manage(avatar::commands::AvatarState::ready(avatar_service.clone(), avatar_store.clone()));
+                    // 分身随客户端启动（模式不是关闭就启动）：读配置、建飞书客户端要读凭据库，放进运行时的阻塞线程（拿得到运行时句柄）。
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        avatar::commands::start_on_launch(&avatar_service, &avatar_store)
+                    });
+                }
+                Err(e) => {
+                    app.manage(avatar::commands::AvatarState::unavailable(e));
+                }
+            }
 
             tray::create(&handle)?;
             init_autostart(&handle);

@@ -311,6 +311,7 @@ fn msg(mid: &str, chat: &str, sender: &str) -> IncomingMessage {
         parent_id: None,
         root_id: None,
         create_time_ms: 1763548800123,
+        mention_union_ids: vec![],
     }
 }
 
@@ -915,6 +916,7 @@ async fn startup_marks_leftover_runs_failed() {
         sql_count: 0,
         reply_message_id: None,
         sender_union_id: None,
+        usage: Default::default(),
     };
     store.insert_run(&r).unwrap();
     r.id = "left-q".into();

@@ -7,7 +7,9 @@ import {
   CircleStop,
   CircleX,
   Clock,
+  Coins,
   Copy,
+  Cpu,
   Database,
   GitBranch,
   Hash,
@@ -39,8 +41,9 @@ import {
   type RunRecord,
   type RunStatus,
   type StepRecord,
+  usageTotal,
 } from "../../api";
-import { fmtDur, fmtStepDur, hm, hms, mdhm, relTime, startOfDay } from "../../format";
+import { fmtDur, fmtStepDur, fmtTokens, fmtUsd, hm, hms, mdhm, relTime, startOfDay } from "../../format";
 import { parseReviewReply } from "../../review/card";
 import { addStep, isTerminal, mergeRun } from "../../runs/merge";
 import BrandLogo from "../BrandLogo";
@@ -332,6 +335,19 @@ function RunDetailPane({ run: listRun, view, onGoEnv }: { run: RunRecord; view: 
           <span className="flex items-center gap-1" data-testid="run-duration">
             <Timer style={metaIcon} /> {fmtDur(durationOf(run, now))}
           </span>
+          {usageTotal(run.usage) > 0 && run.usage && (
+            <span
+              className="flex items-center gap-1"
+              data-testid="run-tokens"
+              title={`输入 ${run.usage.input_tokens.toLocaleString()} · 输出 ${run.usage.output_tokens.toLocaleString()} · 缓存读 ${run.usage.cache_read_tokens.toLocaleString()} · 缓存写 ${run.usage.cache_write_tokens.toLocaleString()}${run.usage.cost_usd ? ` · 约 ${fmtUsd(run.usage.cost_usd)}` : ""}`}
+            >
+              <Coins style={metaIcon} /> {fmtTokens(usageTotal(run.usage))} token
+              <span style={{ color: "var(--dim)" }}>
+                （输入 {fmtTokens(run.usage.input_tokens)} · 输出 {fmtTokens(run.usage.output_tokens)}
+                {run.usage.cache_read_tokens + run.usage.cache_write_tokens > 0 && ` · 缓存 ${fmtTokens(run.usage.cache_read_tokens + run.usage.cache_write_tokens)}`}）
+              </span>
+            </span>
+          )}
           {group && group.projects.length > 0 && (
             <span className="flex items-center gap-1">
               <GitBranch style={metaIcon} /> {group.projects.join(" · ")}
@@ -343,6 +359,9 @@ function RunDetailPane({ run: listRun, view, onGoEnv }: { run: RunRecord; view: 
           <span className="flex items-center gap-1">
             <BotIco style={metaIcon} /> {engineName(run.engine)}
             {run.engine_version ? ` ${run.engine_version}` : ""}
+          </span>
+          <span className="flex items-center gap-1" data-testid="run-model">
+            <Cpu style={metaIcon} /> {run.usage?.model || "默认模型"}
           </span>
         </div>
         {run.error && isTerminal(run.status) && (
@@ -578,6 +597,7 @@ export default function LogsTab({
               <div className="mono flex" style={{ marginTop: 4, fontSize: 11, color: "var(--dim)", gap: 10 }}>
                 <span>{isActive(x.status) ? `已运行 ${fmtDur(durationOf(x, now))}` : fmtDur(durationOf(x, now))}</span>
                 <span>查库 {x.sql_count}</span>
+                {usageTotal(x.usage) > 0 && <span data-testid="run-item-tokens">{fmtTokens(usageTotal(x.usage))} token</span>}
               </div>
             </button>
           ))}

@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from bp_common import write_run_share
+from bp_common import require_writable, write_run_share
 from bp_issue import parse_report, IssueError, EXIT_OK, EXIT_USAGE, EXIT_API
 
 EXIT_NO_AUTH = 3
@@ -250,6 +250,7 @@ class Client:
         return out
 
     def create(self, pk, wt, fields):
+        require_writable("meegle workitem create")
         params = json.dumps({"fields": fields}, ensure_ascii=False)
         d = self.run(["workitem", "create", "--project-key", pk, "--work-item-type", wt, "--params", params])
         wid = d.get("work_item_id") or (d.get("data") or {}).get("work_item_id") or d.get("id")
@@ -258,6 +259,7 @@ class Client:
         return str(wid)
 
     def comment(self, pk, wid, content):
+        require_writable("meegle comment add")
         self.run(["comment", "add", "--project-key", pk, "--work-item-id", wid, "--content", content])
 
 

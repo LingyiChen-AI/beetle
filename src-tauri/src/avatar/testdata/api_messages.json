@@ -1,0 +1,72 @@
+{
+  "ok": true,
+  "identity": "user",
+  "data": {
+    "has_more": false,
+    "items": [
+      {
+        "message_id": "om_test1",
+        "chat_id": "oc_test1",
+        "chat_type": "p2p",
+        "msg_type": "text",
+        "create_time": "1796896560123",
+        "parent_id": "om_test0",
+        "root_id": "om_test0",
+        "deleted": false,
+        "body": { "content": "{\"text\":\"@_user_1 发版进度怎么样了？\"}" },
+        "mentions": [{ "key": "@_user_1", "id": "on_test1", "name": "李四" }],
+        "sender": { "id": "on_test2", "id_type": "union_id", "sender_type": "user", "tenant_key": "tk_test" }
+      },
+      {
+        "message_id": "om_test2",
+        "chat_id": "oc_test1",
+        "chat_type": "p2p",
+        "msg_type": "text",
+        "create_time": "1796897580000",
+        "deleted": false,
+        "body": { "content": "{\"text\":\"收到，\\n稍后回复你\"}" },
+        "sender": { "id": "on_test1", "id_type": "union_id", "sender_type": "user", "tenant_key": "tk_test" }
+      },
+      {
+        "message_id": "om_test3",
+        "chat_id": "oc_test1",
+        "chat_type": "p2p",
+        "msg_type": "post",
+        "create_time": "1796897640000",
+        "deleted": false,
+        "body": { "content": "{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"看下\"},{\"tag\":\"a\",\"text\":\"文档\",\"href\":\"https://example.com/doc\"}],[{\"tag\":\"at\",\"user_id\":\"on_test1\",\"user_name\":\"李四\"},{\"tag\":\"text\",\"text\":\" 谢谢\"}]]}" },
+        "sender": { "id": "on_test2", "id_type": "union_id", "sender_type": "user", "tenant_key": "tk_test" }
+      },
+      {
+        "message_id": "om_test4",
+        "chat_id": "oc_test1",
+        "chat_type": "p2p",
+        "msg_type": "image",
+        "create_time": "1796897700000",
+        "deleted": false,
+        "body": { "content": "{\"image_key\":\"img_test\"}" },
+        "sender": { "id": "ou_test2", "id_type": "open_id", "sender_type": "user", "tenant_key": "tk_test" }
+      },
+      {
+        "message_id": "om_test5",
+        "chat_id": "oc_test1",
+        "chat_type": "p2p",
+        "msg_type": "interactive",
+        "create_time": "1796897760000",
+        "deleted": false,
+        "body": { "content": "{}" },
+        "sender": { "id": "cli_testbot", "id_type": "app_id", "sender_type": "app", "tenant_key": "tk_test" }
+      },
+      {
+        "message_id": "om_test6",
+        "chat_id": "oc_test1",
+        "chat_type": "p2p",
+        "msg_type": "text",
+        "create_time": "1796897820000",
+        "deleted": true,
+        "body": { "content": "{\"text\":\"已撤回\"}" },
+        "sender": { "id": "on_test2", "id_type": "union_id", "sender_type": "user", "tenant_key": "tk_test" }
+      }
+    ]
+  }
+}

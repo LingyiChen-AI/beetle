@@ -41,6 +41,8 @@ pub struct AgentRequest {
     pub extra_writable_dirs: Vec<PathBuf>,
     /// 指定模型；None = 引擎默认。
     pub model: Option<String>,
+    /// 额外注入子进程的环境变量（分身的 token 等），排在代理变量之后。
+    pub extra_env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +61,8 @@ pub enum AgentEvent {
     /// 最终答案，只会来自引擎的最终结果通道。
     Final(String),
     Error(String),
+    /// 模型 / token 用量（增量，runner 累加；只带 model 的表示引擎报告了模型）
+    Usage(crate::store::runs::RunUsage),
 }
 
 /// 按 step_index 追踪流式助手回复，只保留最后一个非空步骤的文本。
@@ -142,6 +146,7 @@ pub(crate) fn common_env(req: &AgentRequest) -> Vec<(String, String)> {
         env.push(("HTTP_PROXY".into(), p.clone()));
         env.push(("NO_PROXY".into(), "localhost,127.0.0.1,::1".into()));
     }
+    env.extend(req.extra_env.iter().cloned());
     env
 }
 
@@ -272,6 +277,7 @@ mod tests {
             resume_session: None,
             proxy: None,
             extra_writable_dirs: vec![],
+            extra_env: vec![],
         };
         for eng in [Engine::Claude, Engine::Codex, Engine::Agy] {
             let e = engine_for(eng);

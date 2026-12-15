@@ -308,6 +308,8 @@ export interface LocalSkill {
   name: string;
   location: "claude" | "codex";
   description: string;
+  /** 技能目录的完整路径（导入用）；旧后端没有这个字段 */
+  dir?: string;
 }
 
 export interface ProjectsView {
@@ -338,7 +340,21 @@ export interface RunRecord {
   reply_message_id: string | null;
   /** 触发人的 union_id（续聊校验用）；旧记录没有 */
   sender_union_id?: string | null;
+  /** 模型和 token 消耗；旧后端没有这个字段，旧记录全是 0 */
+  usage?: RunUsage;
 }
+
+/** 一次运行的模型和 token。input_tokens 不含缓存命中；cost_usd 只有 Claude 有。 */
+export interface RunUsage {
+  /** 引擎报告的模型，或机器人配置里指定的；null = 引擎默认 */
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number | null;
+}
+export const usageTotal = (u?: RunUsage | null) => (u ? u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens : 0);
 
 export interface StepRecord {
   run_id: string;
@@ -694,6 +710,16 @@ export interface StatsTotals {
   avg_duration_ms: number;
   p90_duration_ms: number;
   sql_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  /** 四类合计 */
+  total_tokens: number;
+  /** 只有 Claude 给金额，美元 */
+  cost_usd: number;
+  /** 有 token 记录的运行数 */
+  runs_with_usage: number;
 }
 export interface StatsDay {
   /** MM-DD */
@@ -703,6 +729,7 @@ export interface StatsDay {
   replied: number;
   failed: number;
   timeout: number;
+  tokens: number;
 }
 export interface StatsBotRow {
   bot_id: string;
@@ -712,6 +739,20 @@ export interface StatsBotRow {
   success_rate: number;
   avg_duration_ms: number;
   sql_count: number;
+  total_tokens: number;
+  cost_usd: number;
+}
+export interface StatsModelRow {
+  engine: Engine | string;
+  /** null = 没指定模型（引擎默认） */
+  model: string | null;
+  runs: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
 }
 export interface StatsNamedCount {
   key: string;
@@ -734,6 +775,8 @@ export interface StatsOverview {
   failure_reasons: { reason: string; count: number }[];
   /** 0–23 点每小时运行数 */
   hourly: number[];
+  /** 按模型的 token 消耗，合计倒序 */
+  by_model: StatsModelRow[];
 }
 /** `botId` 为 null = 全部机器人。 */
 export const statsOverview = (range: StatsRange, botId: string | null) => invoke<StatsOverview>("stats_overview", { range, botId });
@@ -844,3 +887,131 @@ export function subscribe(...subs: Promise<UnlistenFn>[]): () => void {
     fns.forEach((fn) => fn());
   };
 }
+
+// ───────────── 分身 ─────────────
+// 类型对应 src-tauri/src/store/avatar_config.rs 和 src-tauri/src/avatar/store.rs 的 serde 输出（snake_case）。
+export type AvatarMode = "off" | "assist" | "auto";
+export type GitPlatform = "gitee" | "github" | "gitlab";
+export type CredSource = { type: "keyring" } | { type: "env"; name: string };
+export type ItemStatus =
+  | "processing"
+  | "pending"
+  | "auto_sent"
+  | "sent"
+  | "ignored"
+  | "self_replied"
+  | "failed"
+  | "send_error";
+
+export interface AvatarCategory {
+  key: string;
+  name: string;
+  desc: string;
+  auto: boolean;
+  locked: boolean;
+}
+export interface AvatarUser {
+  union_id: string;
+  name: string;
+}
+export interface AvatarGroup {
+  chat_id: string;
+  name: string;
+}
+export interface GitCredential {
+  platform: GitPlatform;
+  host: string;
+  source: CredSource;
+}
+export interface AvatarAbilities {
+  write: boolean;
+  code_mr: boolean;
+  git_credentials: GitCredential[];
+}
+export interface AvatarConfig {
+  bot: Bot;
+  main_skill: string;
+  mode: AvatarMode;
+  watch_p2p: boolean;
+  watch_at_me: boolean;
+  groups: AvatarGroup[];
+  /** 不处理名单。前端人员搜索只拿得到 open_id（ou_），先存进 union_id 字段；
+   *  后端 avatar_save_config 保存时负责把 ou_ 换成真正的 union_id（名单只按 union_id 比对）。 */
+  ignore_users: AvatarUser[];
+  abilities: AvatarAbilities;
+  categories: AvatarCategory[];
+  hard_keywords: string[];
+  min_confidence: number;
+}
+export interface AvatarItem {
+  id: string;
+  run_id: string | null;
+  chat_id: string;
+  chat_name: string;
+  /** p2p | group */
+  chat_type: string;
+  sender_union_id: string;
+  sender_name: string;
+  msg_text: string;
+  /** 消息到达时间（毫秒） */
+  received_at: number;
+  category: string | null;
+  confidence: number | null;
+  conclusion: string;
+  draft: string;
+  final_text: string;
+  edited: boolean;
+  status: ItemStatus;
+  reason: string;
+  sent_msg_id: string | null;
+  decided_at: number | null;
+  created_at: number;
+  writes: string[];
+  root_msg_id: string;
+}
+export interface AvatarStats {
+  pending: number;
+  oldest_pending_ms: number | null;
+  auto_sent_today: number;
+  /** [分类 key, 数量] */
+  auto_by_category: [string, number][];
+  done_today: number;
+  sent_after_confirm_today: number;
+  ignored_today: number;
+  avg_process_ms: number | null;
+  edited_today: number;
+}
+export interface AvatarStatus {
+  running: boolean;
+  mode: AvatarMode;
+  bot_connected: boolean;
+  poll_error: string | null;
+  missing_scopes: string[];
+}
+
+export const avatarGetConfig = () => invoke<AvatarConfig | null>("avatar_get_config");
+export const avatarSaveConfig = (cfg: AvatarConfig, attempt?: string | null) =>
+  invoke<void>("avatar_save_config", { cfg, attempt: attempt ?? null });
+export const avatarSetMode = (mode: AvatarMode) => invoke<void>("avatar_set_mode", { mode });
+export const avatarStatus = () => invoke<AvatarStatus>("avatar_status");
+export const avatarStats = () => invoke<AvatarStats>("avatar_stats");
+/** tab：后端约定的列表分类（pending / running / done / ignored）；before：翻页游标（created_at 毫秒，取 created_at 小于它的，按 created_at 倒序）。 */
+export const avatarList = (tab: string, before?: number | null) =>
+  invoke<AvatarItem[]>("avatar_list", { tab, before: before ?? null });
+export const avatarGet = (id: string) => invoke<[AvatarItem, StepRecord[]] | null>("avatar_get", { id });
+export const avatarSend = (id: string, text: string) => invoke<AvatarItem>("avatar_send", { id, text });
+export const avatarIgnore = (id: string) => invoke<void>("avatar_ignore", { id });
+export const avatarSelfReply = (id: string) => invoke<void>("avatar_self_reply", { id });
+export const avatarSetCategoryAuto = (key: string, auto: boolean) =>
+  invoke<void>("avatar_set_category_auto", { key, auto });
+export const avatarSaveGitKey = (platform: GitPlatform, host: string, key: string) =>
+  invoke<void>("avatar_save_git_key", { platform, host, key });
+/** 返回问题列表，空 = 全部正常。 */
+export const avatarCheckCreds = () => invoke<string[]>("avatar_check_creds");
+/** 返回 [姓名, 缺的权限]。 */
+export const avatarCheckIdentity = () => invoke<[string, string[]]>("avatar_check_identity");
+
+export const onAvatarItem = (cb: (item: AvatarItem) => void): Promise<UnlistenFn> =>
+  listen<AvatarItem>("avatar-item-updated", (e) => cb(e.payload));
+export const onAvatarStatus = (cb: (s: AvatarStatus) => void): Promise<UnlistenFn> =>
+  listen<AvatarStatus>("avatar-status", (e) => cb(e.payload));

@@ -72,6 +72,8 @@ pub struct LocalSkill {
     /// `claude` = `~/.claude/skills`，`codex` = `~/.codex/skills`。
     pub location: &'static str,
     pub description: String,
+    /// 技能目录的完整路径（分身「导入本机 skill」传给 import_local_skill）。
+    pub dir: String,
 }
 
 /// 技能设置表单：字段定义（来自技能自带的 `settings_schema.fields`）+ 当前保存的值。
@@ -489,6 +491,7 @@ pub fn list_local_skills_impl() -> Vec<LocalSkill> {
                     name: e.file_name().to_string_lossy().into_owned(),
                     location,
                     description: skills::frontmatter_description(&md),
+                    dir: e.path().to_string_lossy().into_owned(),
                 })
             })
             .collect();
@@ -588,6 +591,17 @@ impl EventSink for TauriSink {
 
     fn run_step(&self, event: RunStepEvent) {
         let _ = self.app.emit(EVENT_RUN_STEP, &event);
+    }
+}
+
+/// 分身服务事件 → 前端事件。
+impl crate::avatar::service::AvatarEvents for TauriSink {
+    fn item(&self, item: &crate::avatar::store::AvatarItem) {
+        let _ = self.app.emit(crate::avatar::service::EVENT_AVATAR_ITEM, item);
+    }
+
+    fn status(&self, status: &crate::avatar::service::AvatarStatus) {
+        let _ = self.app.emit(crate::avatar::service::EVENT_AVATAR_STATUS, status);
     }
 }
 

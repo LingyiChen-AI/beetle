@@ -178,10 +178,11 @@ pub(crate) fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 内置禁止清单并上机器人追加项，保持顺序、去重。
+/// 内置禁止清单（去掉 `allow_override` 放开的项）并上机器人追加项，保持顺序、去重。
 fn deny_rules(bot: &Bot) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for r in skills::BUILTIN_DENY.iter().copied().chain(bot.extra_deny.iter().map(String::as_str)) {
+    let builtin = skills::BUILTIN_DENY.iter().copied().filter(|r| !bot.allow_override.iter().any(|a| a == r));
+    for r in builtin.chain(bot.extra_deny.iter().map(String::as_str)) {
         if !out.iter().any(|x| x == r) {
             out.push(r.to_string());
         }
@@ -680,6 +681,20 @@ mod tests {
         assert!(prepare(&cfg, &bot, &group, &interp, &trig).is_err());
         bot.skills = vec!["nope".into()];
         assert!(prepare(&cfg, &bot, &group, &interp, &trig).unwrap_err().contains("nope"));
+    }
+
+    #[test]
+    fn allow_override_removes_builtin_rules_only() {
+        let _h = test_home();
+        let (cfg, mut bot, group, interp, trig) = fixture();
+        bot.allow_override = vec!["Bash(git push:*)".into(), "Bash(git commit:*)".into()];
+        bot.extra_deny = vec!["Bash(git commit:*)".into()];
+        let ws = prepare(&cfg, &bot, &group, &interp, &trig).unwrap();
+        let s: Value = serde_json::from_str(&read(&ws.dir.join(".claude/settings.json"))).unwrap();
+        let deny: Vec<&str> = s["permissions"]["deny"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert!(!deny.contains(&"Bash(git push:*)"), "放开的内置规则不再出现");
+        assert!(deny.contains(&"Bash(git commit:*)"), "extra_deny 里的仍然加上");
+        assert!(deny.contains(&"Bash(git reset:*)"), "没放开的内置规则保留");
     }
 
     #[test]

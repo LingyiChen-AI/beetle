@@ -273,6 +273,7 @@ pub async fn draft_impl(description: String) -> Result<String, String> {
         },
         extra_writable_dirs: vec![],
         model: None,
+        extra_env: vec![],
     };
     let spec = engine.launch(&program, &req);
     agent::clear_stale_outputs(&spec);

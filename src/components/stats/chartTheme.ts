@@ -2,7 +2,7 @@
 // <html> 的 data-theme / data-accent 变化时重新读，图表跟着深浅色和主题色变。
 // 同一含义的颜色全页固定：成功 = success、失败 = danger、超时 = warning；Claude = 主题色、Codex = info、Antigravity = 紫色（series[3]）。
 import { useEffect, useState } from "react";
-import { fmtDur } from "../../format";
+import { fmtDur, fmtTokens } from "../../format";
 import { engineLabel, type StatsBotRow, type StatsDay, type StatsNamedCount } from "../../api";
 import type { ChartOption } from "./EChart";
 
@@ -141,6 +141,32 @@ export function trendOption(c: ChartColors, days: StatsDay[]): ChartOption {
         lineStyle: { color: c.accentText, width: 2 },
         itemStyle: { color: c.accentText },
         data: days.map((d) => d.runs),
+      },
+    ],
+  };
+}
+
+/** 每日 token 消耗：柱状，纵轴和提示框按「万 / 亿」显示。 */
+export function tokensOption(c: ChartColors, days: StatsDay[]): ChartOption {
+  const ax = axisCommon(c);
+  return {
+    ...base(c),
+    tooltip: {
+      ...base(c).tooltip,
+      trigger: "axis",
+      axisPointer: { type: "shadow", shadowStyle: { color: c.subtle, opacity: 0.5 } },
+      valueFormatter: (v: unknown) => fmtTokens(Number(v)),
+    },
+    grid: { left: 8, right: 8, top: 12, bottom: 4, containLabel: true },
+    xAxis: { type: "category", data: days.map((d) => d.day), ...ax, splitLine: { show: false } },
+    yAxis: { type: "value", minInterval: 1, ...ax, axisLine: { show: false }, axisLabel: { ...ax.axisLabel, formatter: (v: number) => fmtTokens(v) } },
+    series: [
+      {
+        name: "Token",
+        type: "bar",
+        barMaxWidth: 22,
+        itemStyle: { color: c.series[2], borderRadius: [4, 4, 0, 0] },
+        data: days.map((d) => d.tokens ?? 0),
       },
     ],
   };
