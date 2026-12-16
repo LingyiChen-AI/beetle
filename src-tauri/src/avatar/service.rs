@@ -21,6 +21,7 @@ use super::decide::{DecideInput, Decision, decide};
 use super::intake::{Debouncer, QUIET_MS, RawMsg, owner_replied_after, relevant};
 use super::lark::AvatarLark;
 use super::poller::run_poller;
+use super::ignore;
 use super::pr_merge::{self, PrApi, PrCheck};
 use super::result::parse_ai_result;
 use super::service_prep::{
@@ -493,6 +494,19 @@ impl Inner {
             Err(_) => return None,
         }
 
+        // 1.5 整条都是「好的 / 收到」这类短语：不跑 AI，直接记为已忽略
+        let texts: Vec<&str> = batch.iter().map(|m| m.text.as_str()).collect();
+        if let Some(p) = ignore::phrase_hit(&av.ignore, &texts) {
+            item.status = ItemStatus::Ignored;
+            item.reason = format!("消息只是「{p}」，按自动忽略规则不用回");
+            item.decided_at = Some(now);
+            if matches!(self.deps.store.insert_item(&item, &msg_ids), Ok(true)) {
+                self.deps.events.item(&item);
+                return Some(item);
+            }
+            return None;
+        }
+
         // 2 登记（重复的丢掉）
         item.run_id = Some(uuid::Uuid::new_v4().to_string());
         match self.deps.store.insert_item(&item, &msg_ids) {
@@ -527,10 +541,10 @@ impl Inner {
         }
 
         // 5 消息里有 Gitee PR 链接：先查 PR 状态和审查结果，告诉 AI
-        let pr_check = self.check_pr(&cfg, &item.msg_text).await;
+        let pr_checks = self.check_prs(&cfg, &item.msg_text).await;
 
         // 6 跑 AI
-        let ai = self.run_ai(&cfg, av, &item, &batch, &context, &owner, pr_check.as_ref(), cancel.clone()).await;
+        let ai = self.run_ai(&cfg, av, &item, &batch, &context, &owner, &pr_checks, cancel.clone()).await;
         let (text, creds) = match ai {
             Ok(t) => t,
             Err(reason) => {
@@ -579,6 +593,19 @@ impl Inner {
         // 判定用此刻的配置（AI 跑的时候可能改过分类开关、硬关键词等）；拿不到就用批次开始时的
         let latest = lock(&self.cfg).clone();
         let dav = latest.as_ref().and_then(|c| c.avatar.as_ref()).unwrap_or(av);
+        // AI 判断符合「不用回复」规则：记为已忽略。请你合并 PR、提到兜底关键词、回复里漏了凭据的不算
+        if let Some(r) = parsed.as_ref().filter(|r| r.no_reply && !r.pr_request)
+            && !leaked
+            && !ignore::active_rules(&dav.ignore).is_empty()
+            && !dav.hard_keywords.iter().any(|k| !k.is_empty() && item.msg_text.contains(k.as_str()))
+        {
+            item.status = ItemStatus::Ignored;
+            let why = r.ignore_reason.trim();
+            item.reason = if why.is_empty() { "AI 判断不用回（符合自动忽略规则）".into() } else { format!("AI 判断不用回：{why}") };
+            item.decided_at = Some(self.now());
+            self.save(&item);
+            return Some(item);
+        }
         let mut decision = decide(&DecideInput {
             cfg: dav,
             result: parsed.as_ref(),
@@ -597,7 +624,7 @@ impl Inner {
         }
         // PR 自动化：对方在请你合并 PR 时，按审查结果和自动化档位覆盖上面的判定
         let pr_request = parsed.as_ref().is_some_and(|r| r.pr_request);
-        if let Some(c) = pr_check.as_ref().filter(|_| pr_request) {
+        if pr_request && !pr_checks.is_empty() {
             let blocked = if leaked {
                 Some("回复里出现了凭据，已打码，等你确认")
             } else if unsafe_auto {
@@ -607,8 +634,21 @@ impl Inner {
             } else {
                 None
             };
-            if let Some(d) = self.pr_automation(&cfg, dav, c, &mut item, blocked).await {
-                decision = d;
+            // 每个 PR 各自判；都能直接发才发，否则等确认（原因合在一起）
+            let mut decided: Vec<Decision> = Vec::new();
+            let mut touched = false;
+            for c in &pr_checks {
+                match self.pr_automation(&cfg, dav, c, &mut item, blocked).await {
+                    Some(d) => {
+                        touched = true;
+                        decided.push(d);
+                    }
+                    // 不介入的 PR 沿用原判定
+                    None => decided.push(decision.clone()),
+                }
+            }
+            if touched {
+                decision = combine_decisions(decided);
             }
         }
         match decision {
@@ -649,7 +689,7 @@ impl Inner {
         batch: &[RawMsg],
         context: &[RawMsg],
         owner: &str,
-        pr_check: Option<&PrCheck>,
+        pr_checks: &[PrCheck],
         cancel: CancellationToken,
     ) -> Result<(String, Vec<String>), String> {
         let bot = avatar_bot(av);
@@ -684,9 +724,14 @@ impl Inner {
             followup: None,
             extra: Some({
                 let mut e = voice_note(av, main_skill_md(av).as_deref());
-                if let Some(c) = pr_check {
+                let skip = ignore::prompt_note(&av.ignore);
+                if !skip.is_empty() {
                     e.push('\n');
-                    e.push_str(&pr_merge::prompt_note(c));
+                    e.push_str(&skip);
+                }
+                if !pr_checks.is_empty() {
+                    e.push('\n');
+                    e.push_str(&pr_merge::prompt_note(pr_checks));
                 }
                 e
             }),
@@ -725,9 +770,17 @@ impl Inner {
         }
     }
 
-    /// 消息里有 Gitee PR 链接时查 PR 状态、令牌和审查结果；没有链接为 None。
-    async fn check_pr(&self, cfg: &AppConfig, text: &str) -> Option<PrCheck> {
-        let pr = pr_merge::first_gitee_pr(text)?;
+    /// 消息里每个 Gitee PR 链接都查一遍状态、令牌和审查结果；没有链接为空。
+    async fn check_prs(&self, cfg: &AppConfig, text: &str) -> Vec<PrCheck> {
+        let mut out = Vec::new();
+        for pr in pr_merge::gitee_prs(text) {
+            out.push(self.check_pr(cfg, pr).await);
+        }
+        out
+    }
+
+    /// 查一个 PR 的状态、令牌和审查结果。
+    async fn check_pr(&self, cfg: &AppConfig, pr: crate::dispatcher::pr_link::PrRef) -> PrCheck {
         let api = self.deps.pr_api.clone();
         let env = crate::pr_comment::token_env(&pr, cfg);
         let token = {
@@ -743,12 +796,12 @@ impl Inner {
             blocking(move || Ok(pr_merge::load_review(&pr))).await.ok().flatten()
         };
         let gate = pr_merge::gate(review.as_ref(), info.as_ref().map(|i| i.head_sha.as_str()).unwrap_or_default());
-        Some(PrCheck { pr, token, info, gate })
+        PrCheck { pr, token, info, gate }
     }
 
     /// 合并前再查一次：PR 还开着、最新提交还是审查过的那个、审查仍然准入，再调接口合并。
     async fn merge_checked(&self, cfg: &AppConfig, pr: &crate::dispatcher::pr_link::PrRef, head_sha: &str) -> Result<(), String> {
-        let c = self.check_pr(cfg, &pr.url()).await.ok_or("不是 Gitee PR 链接")?;
+        let c = self.check_pr(cfg, pr.clone()).await;
         let token = c.token.clone().ok_or_else(|| format!("没有配置 {}", crate::pr_comment::token_env(pr, cfg)))?;
         let info = c.info.clone()?;
         if !info.open {
@@ -783,22 +836,22 @@ impl Inner {
             match av.automations.merge_pr {
                 AutoLevel::Off => None,
                 AutoLevel::Confirm => {
-                    item.pr_action = Some(action("merge", c.summary()));
+                    item.pr_actions.push(action("merge", c.summary()));
                     Some(Decision::Pending("审查已准入，等你点「合并并回复」".into()))
                 }
                 AutoLevel::Auto => {
                     if let Some(why) = blocked {
-                        item.pr_action = Some(action("merge", c.summary()));
+                        item.pr_actions.push(action("merge", c.summary()));
                         return Some(Decision::Pending(why.to_string()));
                     }
                     match self.merge_checked(cfg, &c.pr, &c.head_sha()).await {
                         Ok(()) => {
-                            item.pr_action = Some(action("merged", format!("已合并 {}", pr_merge::label(&c.pr))));
+                            item.pr_actions.push(action("merged", format!("已合并 {}", pr_merge::label(&c.pr))));
                             item.writes.push(format!("合并了 PR {}", pr_merge::label(&c.pr)));
                             Some(Decision::Send)
                         }
                         Err(e) => {
-                            item.pr_action = Some(action("merge", format!("自动合并失败：{e}")));
+                            item.pr_actions.push(action("merge", format!("自动合并失败：{e}")));
                             Some(Decision::Pending(format!("自动合并失败：{e}")))
                         }
                     }
@@ -808,15 +861,15 @@ impl Inner {
             match av.automations.ask_review {
                 AutoLevel::Off => None,
                 AutoLevel::Confirm => {
-                    item.pr_action = Some(action("ask_review", c.summary()));
-                    Some(Decision::Pending("还没审查，回复对方先提审，等你确认".into()))
+                    item.pr_actions.push(action("ask_review", c.summary()));
+                    Some(Decision::Pending(format!("{} 要先审查，回复对方先提审，等你确认", pr_merge::label(&c.pr))))
                 }
                 AutoLevel::Auto if item.draft.trim().is_empty() => {
-                    item.pr_action = Some(action("ask_review", c.summary()));
+                    item.pr_actions.push(action("ask_review", c.summary()));
                     Some(Decision::Pending("AI 没有拟回复".into()))
                 }
                 AutoLevel::Auto => {
-                    item.pr_action = Some(action("ask_review", c.summary()));
+                    item.pr_actions.push(action("ask_review", c.summary()));
                     Some(match blocked {
                         Some(why) => Decision::Pending(why.to_string()),
                         None => Decision::Send,
@@ -826,7 +879,7 @@ impl Inner {
         } else {
             // 审查没过 / 没令牌 / PR 已关：不改判定，只把情况挂在事项上给主人看
             let kind = if matches!(c.gate, pr_merge::Gate::Blocked { .. }) { "blocked" } else { "note" };
-            item.pr_action = Some(action(kind, c.summary()));
+            item.pr_actions.push(action(kind, c.summary()));
             None
         }
     }
@@ -1035,31 +1088,43 @@ impl AvatarService {
         Ok(item)
     }
 
-    /// 「合并并回复」：先合并（合并前再核对一遍 PR 和审查），成功后照手动发送的流程发出回复。
+    /// 「合并并回复」：把待合并的 PR 逐个合并（合并前再核对一遍 PR 和审查），全部成功后照手动发送的流程发出回复。
+    /// 有合并失败的就不发回复；已合上的记为已合并，再点只合剩下的。
     pub async fn merge_item(&self, id: &str, text: &str) -> Result<AvatarItem, String> {
         let inner = &self.inner;
         let mut item = inner.deps.store.get_item(id)?.ok_or_else(|| "找不到这条事项".to_string())?;
         check_sendable(&item)?;
-        let Some(act) = item.pr_action.clone().filter(|a| a.kind == "merge") else {
+        let todo: Vec<usize> = (0..item.pr_actions.len()).filter(|&i| item.pr_actions[i].kind == "merge").collect();
+        if todo.is_empty() {
             return Err("这条不是待合并的 PR".into());
-        };
-        let pr = pr_merge::first_gitee_pr(&act.url).ok_or("PR 链接不对")?;
+        }
         let cfg = lock(&inner.cfg).clone().ok_or("分身还没启动")?;
         if !lock(&inner.sending).insert(id.to_string()) {
             return Err("这条正在处理，请稍候".into());
         }
-        let merged = inner.merge_checked(&cfg, &pr, &act.head_sha).await;
-        lock(&inner.sending).remove(id);
-        if let Err(e) = merged {
-            if let Some(a) = item.pr_action.as_mut() {
-                a.note = format!("合并失败：{e}");
+        let mut errs: Vec<String> = Vec::new();
+        for i in todo {
+            let act = item.pr_actions[i].clone();
+            let merged = match pr_merge::first_gitee_pr(&act.url) {
+                Some(pr) => inner.merge_checked(&cfg, &pr, &act.head_sha).await,
+                None => Err("PR 链接不对".into()),
+            };
+            match merged {
+                Ok(()) => {
+                    item.pr_actions[i] = PrAction { kind: "merged".into(), note: format!("已合并 {}", act.label), ..act.clone() };
+                    item.writes.push(format!("合并了 PR {}", act.label));
+                }
+                Err(e) => {
+                    item.pr_actions[i].note = format!("合并失败：{e}");
+                    errs.push(if item.pr_actions.len() > 1 { format!("{}：{e}", act.label) } else { e });
+                }
             }
-            inner.save(&item);
-            return Err(format!("合并失败：{e}"));
         }
-        item.pr_action = Some(PrAction { kind: "merged".into(), note: format!("已合并 {}", act.label), ..act.clone() });
-        item.writes.push(format!("合并了 PR {}", act.label));
+        lock(&inner.sending).remove(id);
         inner.save(&item);
+        if !errs.is_empty() {
+            return Err(format!("合并失败：{}", errs.join("；")));
+        }
         if text.trim().is_empty() {
             return inner.finish_item(id, ItemStatus::Sent, "已合并，没有回复");
         }
@@ -1085,6 +1150,19 @@ impl AvatarService {
     pub fn status(&self) -> AvatarStatus {
         lock(&self.inner.status).clone()
     }
+}
+
+/// 多个 PR 各自的判定合起来：全部是直接发才发；否则等确认，原因去重后用「；」连起来。
+fn combine_decisions(decided: Vec<Decision>) -> Decision {
+    let mut reasons: Vec<String> = Vec::new();
+    for d in decided {
+        if let Decision::Pending(r) = d
+            && !reasons.contains(&r)
+        {
+            reasons.push(r);
+        }
+    }
+    if reasons.is_empty() { Decision::Send } else { Decision::Pending(reasons.join("；")) }
 }
 
 #[cfg(test)]

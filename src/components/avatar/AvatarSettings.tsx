@@ -29,6 +29,7 @@ import { PageHead, Switch, useToast } from "../common";
 import { PersonPicker, type PersonHit } from "../pages/PersonPicker";
 import { skillIcon } from "../skills/shared";
 import { Checkbox, Modal, Segmented, Select, TextInput, useConfirm } from "../ui";
+import IgnoreFields, { DEFAULT_IGNORE } from "./IgnoreFields";
 
 // ───────────── 共用：选 skill ─────────────
 
@@ -902,6 +903,15 @@ export default function AvatarSettings({
                 }}
               />
             </div>
+          </Section>
+
+          <Section
+            title="自动忽略"
+            hint="不需要回复的消息直接记为「已忽略」，不起草、不发，放在「已处理」里，原因写在事项上。"
+            full
+            testId="avatar-ignore"
+          >
+            <IgnoreFields value={draft.ignore ?? DEFAULT_IGNORE} onChange={(ignore) => set({ ignore })} />
           </Section>
 
           <Section

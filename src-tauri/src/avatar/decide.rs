@@ -92,6 +92,8 @@ mod tests {
             reply: "收到".into(),
             writes: vec![],
             pr_request: false,
+            no_reply: false,
+            ignore_reason: String::new(),
         }
     }
 

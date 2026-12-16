@@ -3,6 +3,7 @@ pub mod commands;
 pub mod store;
 pub mod result;
 pub mod decide;
+pub mod ignore;
 pub mod intake;
 pub mod lark;
 pub mod poller;

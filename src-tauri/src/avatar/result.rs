@@ -18,6 +18,12 @@ pub struct AiResult {
     /// 对方是不是在请主人审核 / 合并 PR（消息里的 PR 链接由客户端识别）。
     #[serde(default)]
     pub pr_request: bool,
+    /// 符合主人设的「不用回复」规则（客户端据此自动忽略）。
+    #[serde(default)]
+    pub no_reply: bool,
+    /// 命中了哪条规则、为什么。
+    #[serde(default)]
+    pub ignore_reason: String,
 }
 
 /// 最后一个 ```json 代码块（标记大小写不敏感）。外层 None = 没有代码块；

@@ -88,8 +88,22 @@ pub struct AvatarItem {
     pub writes: Vec<String>,
     /// 群里回复用的根消息 id
     pub root_msg_id: String,
-    /// 和 PR 有关的自动化（请你合并 PR 时）；没有为 None
-    pub pr_action: Option<PrAction>,
+    /// 和 PR 有关的自动化（请你合并 PR 时），消息里每个 PR 一条；存在 `pr_action` 列
+    #[serde(default)]
+    pub pr_actions: Vec<PrAction>,
+}
+
+/// `pr_action` 列：JSON 数组；没有 PR 时存 NULL。
+fn pr_actions_json(actions: &[PrAction]) -> Option<String> {
+    if actions.is_empty() { None } else { serde_json::to_string(actions).ok() }
+}
+
+/// 读 `pr_action` 列：新数据是数组，老数据是单个对象。
+fn parse_pr_actions(text: Option<&str>) -> Vec<PrAction> {
+    let Some(t) = text.filter(|t| !t.trim().is_empty()) else { return Vec::new() };
+    serde_json::from_str::<Vec<PrAction>>(t)
+        .or_else(|_| serde_json::from_str::<PrAction>(t).map(|a| vec![a]))
+        .unwrap_or_default()
 }
 
 /// 一条事项上挂的 PR 自动化。
@@ -169,7 +183,7 @@ fn row_to_item(row: &Row) -> rusqlite::Result<AvatarItem> {
         created_at: row.get(19)?,
         writes: serde_json::from_str(&writes).unwrap_or_default(),
         root_msg_id: row.get(21)?,
-        pr_action: row.get::<_, Option<String>>(22)?.and_then(|t| serde_json::from_str(&t).ok()),
+        pr_actions: parse_pr_actions(row.get::<_, Option<String>>(22)?.as_deref()),
     })
 }
 
@@ -281,7 +295,7 @@ impl AvatarStore {
                 item.created_at,
                 serde_json::to_string(&item.writes).unwrap_or_else(|_| "[]".into()),
                 item.root_msg_id,
-                item.pr_action.as_ref().and_then(|a| serde_json::to_string(a).ok()),
+                pr_actions_json(&item.pr_actions),
             ],
         )
         .map_err(db_err)?;
@@ -327,7 +341,7 @@ impl AvatarStore {
                 item.created_at,
                 serde_json::to_string(&item.writes).unwrap_or_else(|_| "[]".into()),
                 item.root_msg_id,
-                item.pr_action.as_ref().and_then(|a| serde_json::to_string(a).ok()),
+                pr_actions_json(&item.pr_actions),
             ],
         )
         .map_err(db_err)?;
@@ -633,5 +647,16 @@ mod tests {
         assert!(s.insert_item(&item("b", ItemStatus::AutoSent, now - 30_000), &["m2".into()]).unwrap());
         assert!(s.insert_item(&item("c", ItemStatus::AutoSent, now - 300_000), &["m3".into()]).unwrap());
         assert_eq!(s.recent_auto_sent("oc_1", now - 60_000).unwrap(), 2);
+    }
+
+    #[test]
+    fn pr_actions_read_old_single_and_new_list() {
+        let a = |n: &str| PrAction { url: format!("u{n}"), label: format!("r !{n}"), kind: "merge".into(), ..Default::default() };
+        assert!(parse_pr_actions(None).is_empty());
+        let old = serde_json::to_string(&a("1")).unwrap();
+        assert_eq!(parse_pr_actions(Some(&old)), vec![a("1")], "老库存的是单个对象");
+        let list = vec![a("1"), a("2")];
+        assert_eq!(parse_pr_actions(pr_actions_json(&list).as_deref()), list);
+        assert_eq!(pr_actions_json(&[]), None);
     }
 }

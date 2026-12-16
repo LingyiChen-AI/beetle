@@ -140,6 +140,43 @@ pub struct AvatarAutomations {
     pub ask_review: AutoLevel,
 }
 
+/// 一条交给 AI 判断的「不用回复」规则。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IgnoreRule {
+    /// 一句话说明什么样的消息不用回
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+/// 自动忽略：不需要回复的消息直接记为已忽略，不起草、不发。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarIgnore {
+    /// 整条消息就是这些短语（忽略大小写和结尾的标点、语气词）时直接忽略，不跑 AI。
+    #[serde(default)]
+    pub phrases: Vec<String>,
+    /// 交给 AI 判断的规则，符合任一条就忽略。
+    #[serde(default)]
+    pub rules: Vec<IgnoreRule>,
+}
+
+impl Default for AvatarIgnore {
+    fn default() -> Self {
+        let rule = |text: &str, enabled: bool| IgnoreRule { text: text.to_string(), enabled };
+        AvatarIgnore {
+            phrases: ["好的", "好", "收到", "谢谢", "感谢", "ok", "嗯", "嗯嗯", "了解", "👍", "[赞]", "[OK]"]
+                .map(String::from)
+                .to_vec(),
+            rules: vec![
+                rule("对方只是回「收到 / 好的 / 谢谢」或发了个表情，不需要我再说什么", true),
+                rule("对方只是告诉我一个结果或进展，没在问我、也不需要我做什么或表态", true),
+                rule("群里的通知、播报、转发类消息，不是在跟我说话", false),
+            ],
+        }
+    }
+}
+
 fn default_bot() -> Bot {
     Bot::new_default(AVATAR_BOT_ID, "分身", "")
 }
@@ -183,6 +220,9 @@ pub struct AvatarConfig {
     pub min_confidence: f32,
     #[serde(default)]
     pub automations: AvatarAutomations,
+    /// 不需要回复的消息自动忽略。
+    #[serde(default)]
+    pub ignore: AvatarIgnore,
 }
 
 fn cat(key: &str, name: &str, desc: &str, auto: bool, locked: bool) -> AvatarCategory {
@@ -231,6 +271,7 @@ impl AvatarConfig {
             hard_keywords: default_hard_keywords(),
             min_confidence: default_min_confidence(),
             automations: AvatarAutomations::default(),
+            ignore: AvatarIgnore::default(),
         }
     }
 }

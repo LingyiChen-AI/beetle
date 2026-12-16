@@ -704,6 +704,14 @@ const avatarConfig: AvatarConfig = {
   ],
   hard_keywords: ["发版", "上线", "回滚", "删除", "撤回", "审批", "合同", "金额", "付款", "报价"],
   min_confidence: 0.8,
+  ignore: {
+    phrases: ["好的", "好", "收到", "谢谢", "感谢", "ok", "嗯", "嗯嗯", "了解", "👍", "[赞]", "[OK]"],
+    rules: [
+      { text: "对方只是回「收到 / 好的 / 谢谢」或发了个表情，不需要我再说什么", enabled: true },
+      { text: "对方只是告诉我一个结果或进展，没在问我、也不需要我做什么或表态", enabled: true },
+      { text: "群里的通知、播报、转发类消息，不是在跟我说话", enabled: false },
+    ],
+  },
 };
 let avatarMode: AvatarMode = avatarConfig.mode;
 const mkItem = (p: Partial<AvatarItem> & Pick<AvatarItem, "id" | "sender_name" | "msg_text" | "status">): AvatarItem => ({
@@ -734,14 +742,23 @@ const avatarItems: AvatarItem[] = [
     reason: "「需求 / 排期」设的是要确认",
   }),
   mkItem({
-    id: "p", sender_name: "吴九", msg_text: "[fix(erp): 移除店名校验 · Pull Request !84](https://gitee.com/example/demo-service/pulls/84) 审核通过一下", status: "pending",
+    id: "p", sender_name: "吴九",
+    msg_text:
+      "[fix(erp): 移除店名校验 · Pull Request !84](https://gitee.com/example/demo-service/pulls/84)\n[fix(erp): 补发货单号 · Pull Request !85](https://gitee.com/example/demo-service/pulls/85)\nCR没有问题",
+    status: "pending",
     received_at: at("09:40"), created_at: at("09:40"), category: "release", confidence: 0.9, run_id: "av-r-p",
-    conclusion: "审查已准入，点「合并并回复」就合。",
-    draft: "合了哈", reason: "审查已准入，等你点「合并并回复」",
-    pr_action: {
-      url: "https://gitee.com/example/demo-service/pulls/84", label: "demo-service !84", head_sha: "abc123", kind: "merge",
-      note: "demo-service !84：最新提交已审查，没有高 / 中问题，可以合并",
-    },
+    conclusion: "!84 审查已准入，点「合并并回复」就合；!85 审完又推了新代码，要重新审查。",
+    draft: "!84 合了，!85 推过新代码还没重审，再审一遍哈", reason: "审查已准入，等你点「合并并回复」；demo-service !85 要先审查，回复对方先提审，等你确认",
+    pr_actions: [
+      {
+        url: "https://gitee.com/example/demo-service/pulls/84", label: "demo-service !84", head_sha: "abc123", kind: "merge",
+        note: "demo-service !84：最新提交已审查，没有高 / 中问题，可以合并",
+      },
+      {
+        url: "https://gitee.com/example/demo-service/pulls/85", label: "demo-service !85", head_sha: "def456", kind: "ask_review",
+        note: "demo-service !85：审查的不是最新提交，推过新代码后还没重新审查",
+      },
+    ],
   }),
   mkItem({
     id: "d", sender_name: "孙七", msg_text: "@李明 拼多多客户端打包好了吗", status: "processing", chat_type: "group",
@@ -885,13 +902,14 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
     }
     case "avatar_merge": {
       const it = avatarItems.find((x) => x.id === a.id);
-      if (!it?.pr_action || it.pr_action.kind !== "merge") throw "这条不是待合并的 PR";
+      const todo = (it?.pr_actions ?? []).filter((p) => p.kind === "merge");
+      if (!it || todo.length === 0) throw "这条不是待合并的 PR";
       const text = a.text as string;
       return delay(
         avatarUpdate(a.id as string, {
           status: "sent", final_text: text, edited: text !== it.draft, decided_at: Date.now(), sent_msg_id: `om_mock_${Date.now()}`,
-          pr_action: { ...it.pr_action, kind: "merged", note: `已合并 ${it.pr_action.label}` },
-          writes: [...it.writes, `合并了 PR ${it.pr_action.label}`],
+          pr_actions: (it.pr_actions ?? []).map((p) => (p.kind === "merge" ? { ...p, kind: "merged", note: `已合并 ${p.label}` } : p)),
+          writes: [...it.writes, ...todo.map((p) => `合并了 PR ${p.label}`)],
         }),
       );
     }

@@ -180,6 +180,30 @@ describe("分身设置", () => {
     expect(cfg.automations).toEqual({ merge_pr: "auto", ask_review: "off" });
   });
 
+  test("ignore rules: defaults shown, phrases and rules editable and saved", async () => {
+    renderSettings(config());
+    const phrases = screen.getByTestId("avatar-ignore-phrases");
+    expect(phrases).toHaveTextContent("好的");
+    await userEvent.click(within(phrases).getByRole("button", { name: "删除短语 好" }));
+    await userEvent.type(screen.getByLabelText("添加忽略短语"), "已阅{Enter}");
+    // 第三条（群通知）默认不勾，勾上；再加一条自己的
+    expect(screen.getAllByTestId("avatar-ignore-rule")).toHaveLength(3);
+    await userEvent.click(screen.getByRole("checkbox", { name: "启用规则 3" }));
+    await userEvent.click(screen.getByRole("button", { name: "加一条规则" }));
+    await userEvent.type(screen.getByLabelText("规则 4"), "机器人发的日报");
+    await userEvent.click(screen.getByRole("button", { name: "删除规则 1" }));
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(callsOf("avatar_save_config")).toHaveLength(1));
+    const { cfg } = callsOf("avatar_save_config")[0] as { cfg: AvatarConfig };
+    expect(cfg.ignore?.phrases).toContain("已阅");
+    expect(cfg.ignore?.phrases).not.toContain("好");
+    expect(cfg.ignore?.rules.map((r) => [r.text.slice(0, 8), r.enabled])).toEqual([
+      ["对方只是告诉我一", true],
+      ["群里的通知、播报", true],
+      ["机器人发的日报", true],
+    ]);
+  });
+
   test("env credential shows check result", async () => {
     setHandlers({ ...baseHandlers, avatar_check_creds: () => ["Gitee 凭据：环境变量 GITEE_TOKEN 不存在"] });
     renderSettings(config({ code_mr: true }));

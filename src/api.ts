@@ -954,6 +954,19 @@ export interface AvatarConfig {
   min_confidence: number;
   /** 自动化开关（老配置没有时按「要确认」处理） */
   automations?: AvatarAutomations;
+  /** 自动忽略不需要回复的消息（老配置没有时用默认） */
+  ignore?: AvatarIgnore;
+}
+/** 交给 AI 判断的「不用回复」规则 */
+export interface IgnoreRule {
+  text: string;
+  enabled: boolean;
+}
+export interface AvatarIgnore {
+  /** 整条消息就是这些短语时直接忽略，不跑 AI */
+  phrases: string[];
+  /** 符合任一条（启用的）就忽略，由 AI 判断 */
+  rules: IgnoreRule[];
 }
 /** 自动化档位：关 / 要确认 / 自动 */
 export type AutoLevel = "off" | "confirm" | "auto";
@@ -996,7 +1009,8 @@ export interface AvatarItem {
   created_at: number;
   writes: string[];
   root_msg_id: string;
-  pr_action?: PrAction | null;
+  /** 消息里每个 PR 一条（请你合并 PR 时） */
+  pr_actions?: PrAction[];
 }
 export interface AvatarStats {
   pending: number;

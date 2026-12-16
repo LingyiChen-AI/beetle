@@ -127,6 +127,8 @@ struct FakePr {
     token: Mutex<Option<String>>,
     open: AtomicBool,
     head: Mutex<String>,
+    /// 按 PR 编号单独指定最新提交（没指定的用 head）
+    heads: Mutex<std::collections::HashMap<u64, String>>,
     merge_err: Mutex<Option<String>>,
     /// 合并调用次数
     merges: AtomicUsize,
@@ -138,6 +140,7 @@ impl Default for FakePr {
             token: Mutex::new(Some("tok".into())),
             open: AtomicBool::new(true),
             head: Mutex::new("abc123".into()),
+            heads: Mutex::new(Default::default()),
             merge_err: Mutex::new(None),
             merges: AtomicUsize::new(0),
         }
@@ -145,8 +148,9 @@ impl Default for FakePr {
 }
 
 impl crate::avatar::pr_merge::PrApi for FakePr {
-    fn info(&self, _pr: crate::dispatcher::pr_link::PrRef, _token: String) -> BoxFuture<'static, Result<crate::avatar::pr_merge::PrInfo, String>> {
-        let info = crate::avatar::pr_merge::PrInfo { open: self.open.load(Ordering::SeqCst), head_sha: self.head.lock().unwrap().clone() };
+    fn info(&self, pr: crate::dispatcher::pr_link::PrRef, _token: String) -> BoxFuture<'static, Result<crate::avatar::pr_merge::PrInfo, String>> {
+        let head = self.heads.lock().unwrap().get(&pr.number).cloned().unwrap_or_else(|| self.head.lock().unwrap().clone());
+        let info = crate::avatar::pr_merge::PrInfo { open: self.open.load(Ordering::SeqCst), head_sha: head };
         Box::pin(async move { Ok(info) })
     }
     fn merge(&self, _pr: crate::dispatcher::pr_link::PrRef, _token: String) -> BoxFuture<'static, Result<(), String>> {
@@ -936,7 +940,7 @@ async fn pr_pass_confirm_waits_then_merge_and_reply() {
     prime(&e);
     let item = process(&e, pr_ask()).await.unwrap();
     assert_eq!(item.status, ItemStatus::Pending, "默认要确认：{}", item.reason);
-    let act = item.pr_action.clone().expect("挂上待合并");
+    let act = item.pr_actions.first().cloned().expect("挂上待合并");
     assert_eq!((act.kind.as_str(), act.label.as_str(), act.head_sha.as_str()), ("merge", "demo-service !84", "abc123"));
     assert_eq!(e.pr.merges.load(Ordering::SeqCst), 0, "要确认时不合并");
     assert!(e.lark.sent().is_empty());
@@ -946,7 +950,7 @@ async fn pr_pass_confirm_waits_then_merge_and_reply() {
     assert_eq!(done.status, ItemStatus::Sent);
     assert_eq!(e.lark.sent()[0].2, "合了哈");
     let db = e.svc.inner.deps.store.get_item(&item.id).unwrap().unwrap();
-    assert_eq!(db.pr_action.unwrap().kind, "merged");
+    assert_eq!(db.pr_actions[0].kind, "merged");
     assert!(db.writes.iter().any(|w| w == "合并了 PR demo-service !84"));
 }
 
@@ -973,7 +977,7 @@ async fn pr_pass_auto_merges_and_sends_even_for_release() {
     assert_eq!(item.status, ItemStatus::AutoSent, "{}", item.reason);
     assert_eq!(e.pr.merges.load(Ordering::SeqCst), 1);
     assert_eq!(e.lark.sent()[0].2, "合了哈");
-    assert_eq!(item.pr_action.unwrap().kind, "merged");
+    assert_eq!(item.pr_actions[0].kind, "merged");
 }
 
 #[tokio::test]
@@ -986,7 +990,7 @@ async fn pr_auto_merge_failure_goes_pending() {
     let item = process(&e, pr_ask()).await.unwrap();
     assert_eq!(item.status, ItemStatus::Pending);
     assert!(item.reason.contains("有冲突"), "{}", item.reason);
-    assert_eq!(item.pr_action.unwrap().kind, "merge", "失败后还能手动再点合并");
+    assert_eq!(item.pr_actions[0].kind, "merge", "失败后还能手动再点合并");
     assert!(e.lark.sent().is_empty());
 }
 
@@ -996,7 +1000,7 @@ async fn pr_without_review_asks_to_submit_review() {
     prime(&e);
     let item = process(&e, pr_ask()).await.unwrap();
     assert_eq!(item.status, ItemStatus::Pending);
-    assert_eq!(item.pr_action.as_ref().unwrap().kind, "ask_review");
+    assert_eq!(item.pr_actions[0].kind, "ask_review");
 
     // 审的是旧提交也算没审；自动档直接发出提醒
     save_review("old999", 0);
@@ -1017,7 +1021,7 @@ async fn pr_blocked_or_off_keeps_normal_flow() {
     prime(&e);
     let item = process(&e, pr_ask()).await.unwrap();
     assert_eq!(item.status, ItemStatus::Pending, "发版类照旧等确认");
-    assert_eq!(item.pr_action.as_ref().unwrap().kind, "blocked");
+    assert_eq!(item.pr_actions[0].kind, "blocked");
     assert_eq!(e.pr.merges.load(Ordering::SeqCst), 0);
 
     // 关：准入也不介入
@@ -1027,6 +1031,116 @@ async fn pr_blocked_or_off_keeps_normal_flow() {
     let msg = vec![p2p_msg("om_pr3", "on_zhang", NOW - 20_000, &format!("{PR_URL} 合一下"))];
     let item = process(&e, msg).await.unwrap();
     assert_eq!(item.status, ItemStatus::Pending);
-    assert!(item.pr_action.is_none());
+    assert!(item.pr_actions.is_empty());
     assert_eq!(e.pr.merges.load(Ordering::SeqCst), 0);
+}
+
+const PR2_URL: &str = "https://gitee.com/example/demo-service/pulls/85";
+
+/// 给 !85 存一份审查记录（审的是 `sha`，没有问题）。
+fn save_review_85(sha: &str) {
+    let r: crate::review_card::ReviewResult =
+        serde_json::from_value(json!({"repo": "demo-service", "pr": 85, "head_sha": sha, "findings": []})).unwrap();
+    crate::review_card::save_state(&crate::avatar::pr_merge::first_gitee_pr(PR2_URL).unwrap(), &r).unwrap();
+}
+
+#[tokio::test]
+async fn pr_two_links_each_checked_merge_only_passing_one() {
+    // !84 审过最新提交；!85 审完又推了新提交
+    let e = env(&ai_pr("!84 合了，!85 推过新代码，再审一遍哈"));
+    save_review("abc123", 0);
+    save_review_85("old999");
+    e.pr.heads.lock().unwrap().insert(85, "new777".into());
+    prime(&e);
+    let msg = vec![p2p_msg("om_pr4", "on_zhang", NOW - 20_000, &format!("[a]({PR_URL})\n[b]({PR2_URL})\nCR没有问题"))];
+    let item = process(&e, msg).await.unwrap();
+    let kinds: Vec<(&str, &str)> = item.pr_actions.iter().map(|a| (a.label.as_str(), a.kind.as_str())).collect();
+    assert_eq!(kinds, vec![("demo-service !84", "merge"), ("demo-service !85", "ask_review")]);
+    assert_eq!(item.status, ItemStatus::Pending);
+    assert!(item.reason.contains("合并并回复") && item.reason.contains("先提审"), "{}", item.reason);
+
+    // 「合并并回复」只合能合的那个，然后发出回复
+    let done = e.svc.merge_item(&item.id, "!84 合了，!85 推过新代码，再审一遍哈").await.expect("合并并回复");
+    assert_eq!(e.pr.merges.load(Ordering::SeqCst), 1);
+    assert_eq!(done.status, ItemStatus::Sent);
+    let db = e.svc.inner.deps.store.get_item(&item.id).unwrap().unwrap();
+    assert_eq!(db.pr_actions[0].kind, "merged");
+    assert_eq!(db.pr_actions[1].kind, "ask_review");
+}
+
+#[tokio::test]
+async fn pr_two_passing_auto_merges_both() {
+    let mut e = env(&ai_pr("都合了哈"));
+    save_review("abc123", 0);
+    save_review_85("abc123");
+    set_automations(&mut e, AutoLevel::Auto, AutoLevel::Confirm);
+    prime(&e);
+    let msg = vec![p2p_msg("om_pr5", "on_zhang", NOW - 20_000, &format!("{PR_URL} {PR2_URL} 合一下"))];
+    let item = process(&e, msg).await.unwrap();
+    assert_eq!(item.status, ItemStatus::AutoSent, "{}", item.reason);
+    assert_eq!(e.pr.merges.load(Ordering::SeqCst), 2);
+    assert!(item.pr_actions.iter().all(|a| a.kind == "merged"));
+    assert_eq!(e.lark.sent()[0].2, "都合了哈");
+}
+
+// ---------- 自动忽略 ----------
+
+fn ai_no_reply(reason: &str) -> String {
+    let block = json!({
+        "category": "ok", "confidence": 0.95, "conclusion": "不用回", "reply": "",
+        "writes": [], "no_reply": true, "ignore_reason": reason
+    });
+    format!("```json\n{block}\n```")
+}
+
+#[tokio::test]
+async fn ignore_phrase_skips_ai() {
+    let e = env(&ai_output("ok", 0.95, "嗯"));
+    prime(&e);
+    let item = process(&e, vec![p2p_msg("om_ok", "on_zhang", NOW - 20_000, "好的哈")]).await.unwrap();
+    assert_eq!(item.status, ItemStatus::Ignored);
+    assert_eq!(item.reason, "消息只是「好的」，按自动忽略规则不用回");
+    assert!(e.runs.list_runs(Some(AVATAR_BOT_ID), 10).unwrap().is_empty(), "不跑 AI");
+    assert!(e.lark.sent().is_empty());
+    // 存下来了，能在「已处理」里看到
+    assert_eq!(e.svc.inner.deps.store.get_item(&item.id).unwrap().unwrap().status, ItemStatus::Ignored);
+}
+
+#[tokio::test]
+async fn ignore_by_ai_rule() {
+    let e = env(&ai_no_reply("对方只是告诉结果"));
+    prime(&e);
+    let item = process(&e, vec![p2p_msg("om_done", "on_zhang", NOW - 20_000, "那个单子我已经处理完了")]).await.unwrap();
+    assert_eq!(item.status, ItemStatus::Ignored, "{}", item.reason);
+    assert_eq!(item.reason, "AI 判断不用回：对方只是告诉结果");
+    assert!(e.lark.sent().is_empty());
+}
+
+#[tokio::test]
+async fn ignore_by_ai_needs_enabled_rule_and_no_hard_keyword() {
+    // 每段单独建环境；环境占着测试共用的锁，前一个要先释放
+    {
+        // 规则全关了：AI 给了 no_reply 也不采纳
+        let mut e = env(&ai_no_reply("只是通知"));
+        e.cfg.avatar.as_mut().unwrap().ignore.rules.iter_mut().for_each(|r| r.enabled = false);
+        prime(&e);
+        let item = process(&e, vec![p2p_msg("om_n1", "on_zhang", NOW - 20_000, "测试环境已经部署好了")]).await.unwrap();
+        assert_ne!(item.status, ItemStatus::Ignored);
+    }
+    {
+        // 提到兜底关键词：不忽略，等你看
+        let e = env(&ai_no_reply("只是通知"));
+        prime(&e);
+        let item = process(&e, vec![p2p_msg("om_n2", "on_zhang", NOW - 20_000, "今晚发版我已经弄好了")]).await.unwrap();
+        assert_eq!(item.status, ItemStatus::Pending, "{}", item.reason);
+    }
+    {
+        // 短语清空后，「好的」照常跑 AI
+        let mut e = env(&ai_output("ok", 0.95, "嗯"));
+        e.cfg.avatar.as_mut().unwrap().ignore.phrases.clear();
+        prime(&e);
+        let item = process(&e, vec![p2p_msg("om_n3", "on_zhang", NOW - 20_000, "好的")]).await.unwrap();
+        assert_eq!(e.runs.list_runs(Some(AVATAR_BOT_ID), 10).unwrap().len(), 1);
+        assert_ne!(item.reason, "消息只是「好的」，按自动忽略规则不用回");
+    }
 }

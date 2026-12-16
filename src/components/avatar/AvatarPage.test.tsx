@@ -133,12 +133,16 @@ describe("分身页面", () => {
     routeToDevMock({ avatar_merge: (a) => mock.mockInvoke("avatar_merge", a) });
     renderPage();
     await userEvent.click(await screen.findByTestId("avatar-item-p"));
-    expect(await screen.findByTestId("avatar-pr")).toHaveTextContent("demo-service !84 · 审查已准入，等你合并");
-    // 有合并按钮时，发送降为次要的「只发回复」
+    // 消息里两个 PR 各一条状态：一个能合、一个要先审查
+    const prs = await screen.findAllByTestId("avatar-pr");
+    expect(prs).toHaveLength(2);
+    expect(prs[0]).toHaveTextContent("demo-service !84 · 审查已准入，等你合并");
+    expect(prs[1]).toHaveTextContent("demo-service !85 · 要先审查：demo-service !85：审查的不是最新提交");
+    // 有合并按钮时，发送降为次要的「只发回复」；只有一个能合，按钮不带个数
     expect(screen.getByRole("button", { name: "只发回复" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "合并并回复" }));
     await waitFor(() => expect(callsOf("avatar_merge")).toHaveLength(1));
-    expect(callsOf("avatar_merge")[0]).toEqual({ id: "p", text: "合了哈" });
+    expect(callsOf("avatar_merge")[0]).toEqual({ id: "p", text: "!84 合了，!85 推过新代码还没重审，再审一遍哈" });
     await waitFor(() => expect(screen.queryByTestId("avatar-item-p")).not.toBeInTheDocument());
   });
 

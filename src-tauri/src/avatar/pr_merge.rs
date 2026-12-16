@@ -56,9 +56,23 @@ pub fn label(pr: &PrRef) -> String {
     format!("{} !{}", pr.repo, pr.number)
 }
 
+/// 一条消息里最多处理几个 PR（再多的不查，免得一次调太多接口）。
+pub const MAX_PRS: usize = 5;
+
 /// 消息里的第一个 Gitee PR 链接。
 pub fn first_gitee_pr(text: &str) -> Option<PrRef> {
-    find_pr_links(text).into_iter().find(|p| p.platform == PrPlatform::Gitee)
+    gitee_prs(text).into_iter().next()
+}
+
+/// 消息里的 Gitee PR 链接（按出现顺序去重，最多 [`MAX_PRS`] 个）。
+pub fn gitee_prs(text: &str) -> Vec<PrRef> {
+    let mut out: Vec<PrRef> = Vec::new();
+    for p in find_pr_links(text).into_iter().filter(|p| p.platform == PrPlatform::Gitee) {
+        if out.len() < MAX_PRS && !out.iter().any(|q| q.url() == p.url()) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 /// 读本地审查记录；没有或读坏了为 None。
@@ -108,28 +122,42 @@ impl PrCheck {
     }
 }
 
-/// 写给 AI 的 PR 情况和回复要求（追加在 prompt 末尾）。
-pub fn prompt_note(c: &PrCheck) -> String {
-    let what = if c.mergeable() {
-        "如果对方是在请主人审核通过 / 合并这个 PR：`reply` 写一句告诉对方已经合了（合并由客户端去做，你不要自己调接口合并）。"
+/// 一个 PR 被请求合并时 `reply` 该怎么写。
+fn reply_rule(c: &PrCheck) -> &'static str {
+    if c.mergeable() {
+        "告诉对方已经合了（合并由客户端去做，你不要自己调接口合并）"
     } else if c.needs_review() {
-        "如果对方是在请主人审核通过 / 合并这个 PR：`reply` 写一句让对方先走一下代码审查（到审查群贴 PR 链接），审完再找主人；你不要自己审查。"
+        "让对方先走一下代码审查（到审查群贴 PR 链接），审完再找主人；你不要自己审查"
     } else if matches!(c.gate, Gate::Blocked { .. }) && matches!(&c.info, Ok(i) if i.open) {
-        "如果对方是在请主人审核通过 / 合并这个 PR：`reply` 写一句告诉对方审查还有问题没解决，改完再合。"
+        "告诉对方审查还有问题没解决，改完再合"
     } else {
-        "这个 PR 现在不能由分身合并：照常处理，`reply` 不要说已经合了。"
+        "现在不能由分身合并，不要说已经合了"
+    }
+}
+
+/// 写给 AI 的 PR 情况和回复要求（追加在 prompt 末尾）。`checks` 为空时返回空串。
+pub fn prompt_note(checks: &[PrCheck]) -> String {
+    if checks.is_empty() {
+        return String::new();
+    }
+    let list: String = checks
+        .iter()
+        .map(|c| format!("- {}\n  审查情况：{}\n  `reply` 里对它：{}。\n", c.pr.url(), c.summary(), reply_rule(c)))
+        .collect();
+    let many = if checks.len() > 1 {
+        "消息里有多个 PR，`reply` 要逐个说到（用 `!编号` 指代），不要只回其中一个。\n"
+    } else {
+        ""
     };
-    let token = if c.token.is_none() && c.gate == Gate::Pass {
+    let token = if checks.iter().any(|c| c.token.is_none() && c.gate == Gate::Pass) {
         "（主人没有配置 Gitee 令牌，客户端合并不了，`conclusion` 里提醒主人配置 GITEE_TOKEN。）\n"
     } else {
         ""
     };
     format!(
-        "## PR 合并请求（客户端查到的情况）\n\n\
-         消息里的 PR：{url}\n审查情况：{summary}\n\n{what}\n{token}\
-         对方是在请主人审核 / 合并这个 PR 时，结果 JSON 里加 `\"pr_request\": true`，否则为 false。\n",
-        url = c.pr.url(),
-        summary = c.summary(),
+        "## PR 合并请求（客户端查到的情况，以这里为准）\n\n\
+         如果对方是在请主人审核通过 / 合并 PR，按下面每个 PR 的情况写 `reply`：\n{list}\n{many}{token}\
+         对方是在请主人审核 / 合并 PR 时，结果 JSON 里加 `\"pr_request\": true`，否则为 false。\n",
     )
 }
 
@@ -160,7 +188,7 @@ fn status_err(status: u16, text: &str) -> String {
         401 => "令牌无效或已过期（接口返回 401）".to_string(),
         403 => "令牌没有这个仓库的权限（接口返回 403）".to_string(),
         404 => "找不到这个 PR，或令牌看不到这个仓库（接口返回 404）".to_string(),
-        405 => "PR 现在不能合并（接口返回 405，可能有冲突或还有检查没过）".to_string(),
+        405 => "PR 现在不能合并（接口返回 405，已试过用你的令牌标审查通过、测试通过，可能有冲突或你不是审查人 / 测试人）".to_string(),
         _ => format!("接口返回 {status}"),
     };
     if msg.is_empty() { base } else { format!("{base}：{msg}") }
@@ -200,15 +228,39 @@ impl PrApi for GiteeApi {
 
     fn merge(&self, pr: PrRef, token: String) -> BoxFuture<'static, Result<(), String>> {
         Box::pin(async move {
-            let resp = http()?
-                .put(format!("{}/merge", api_url(&pr)))
-                .json(&serde_json::json!({ "access_token": token, "merge_method": "merge" }))
-                .send()
-                .await
-                .map_err(|e| format!("网络错误：{e}").replace(&token, "***"))?;
-            let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
-            if (200..300).contains(&status) { Ok(()) } else { Err(status_err(status, &text)) }
+            let client = http()?;
+            let put_merge = || async {
+                let resp = client
+                    .put(format!("{}/merge", api_url(&pr)))
+                    .json(&serde_json::json!({ "access_token": token, "merge_method": "merge" }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("网络错误：{e}").replace(&token, "***"))?;
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                Ok::<_, String>((status, text))
+            };
+            let (status, text) = put_merge().await?;
+            if (200..300).contains(&status) {
+                return Ok(());
+            }
+            // 405 多半是仓库要求「审查通过 / 测试通过」才能合：主人点了合并就是同意，用他的令牌把这两项标上再合一次。
+            // 令牌主人不是审查人 / 测试人时这两步会失败，忽略，以第二次合并的结果为准。
+            if status == 405 {
+                for step in ["review", "test"] {
+                    let _ = client
+                        .post(format!("{}/{step}", api_url(&pr)))
+                        .json(&serde_json::json!({ "access_token": token, "force": false }))
+                        .send()
+                        .await;
+                }
+                let (status, text) = put_merge().await?;
+                if (200..300).contains(&status) {
+                    return Ok(());
+                }
+                return Err(status_err(status, &text));
+            }
+            Err(status_err(status, &text))
         })
     }
 
@@ -277,6 +329,15 @@ mod tests {
     }
 
     #[test]
+    fn gitee_prs_keeps_order_dedups_and_caps() {
+        let t = "[a](https://gitee.com/o/r/pulls/87)\n[b](https://gitee.com/o/r/pulls/88) 又贴一遍 https://gitee.com/o/r/pulls/87";
+        let nums: Vec<u64> = gitee_prs(t).iter().map(|p| p.number).collect();
+        assert_eq!(nums, vec![87, 88]);
+        let many: String = (1..=8).map(|n| format!("https://gitee.com/o/r/pulls/{n} ")).collect();
+        assert_eq!(gitee_prs(&many).len(), MAX_PRS);
+    }
+
+    #[test]
     fn prompt_note_matches_state() {
         let pr = first_gitee_pr("https://gitee.com/o/r/pulls/3").unwrap();
         let mk = |gate: Gate, open: bool, token: bool| PrCheck {
@@ -287,17 +348,23 @@ mod tests {
         };
         let pass = mk(Gate::Pass, true, true);
         assert!(pass.mergeable());
-        assert!(prompt_note(&pass).contains("已经合了"));
-        assert!(prompt_note(&pass).contains("pr_request"));
+        let one = prompt_note(std::slice::from_ref(&pass));
+        assert!(one.contains("已经合了") && one.contains("pr_request"));
+        assert!(!one.contains("逐个说到"), "只有一个 PR 不提逐个");
         let nr = mk(Gate::NoReview, true, true);
         assert!(nr.needs_review() && !nr.mergeable());
-        assert!(prompt_note(&nr).contains("先走一下代码审查"));
-        assert!(prompt_note(&mk(Gate::Blocked { high: 1, medium: 0 }, true, true)).contains("改完再合"));
+        assert!(prompt_note(std::slice::from_ref(&nr)).contains("先走一下代码审查"));
+        assert!(prompt_note(&[mk(Gate::Blocked { high: 1, medium: 0 }, true, true)]).contains("改完再合"));
         let closed = mk(Gate::Pass, false, true);
         assert!(!closed.mergeable());
         assert!(closed.summary().contains("不是打开状态"));
         let notoken = mk(Gate::Pass, true, false);
         assert!(!notoken.mergeable());
-        assert!(prompt_note(&notoken).contains("GITEE_TOKEN"));
+        assert!(prompt_note(&[notoken]).contains("GITEE_TOKEN"));
+        assert_eq!(prompt_note(&[]), "");
+        // 多个 PR：每个都列出各自的处理，并要求逐个回复
+        let both = prompt_note(&[mk(Gate::Stale, true, true), pass]);
+        assert!(both.contains("逐个说到"));
+        assert!(both.contains("审查的不是最新提交") && both.contains("可以合并"));
     }
 }

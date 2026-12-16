@@ -11,7 +11,7 @@ import { CatChip, catName, isLockedCat, processSpan, SenderAvatar, SenderName, s
 const PR_KIND: Record<string, string> = {
   merge: "审查已准入，等你合并",
   merged: "已合并",
-  ask_review: "还没审查",
+  ask_review: "要先审查",
   blocked: "审查没过",
   note: "PR 情况",
 };
@@ -58,9 +58,10 @@ export default function Conversation({
   const editable = item.status === "pending" || item.status === "failed" || unsent;
   const sent = item.status === "auto_sent" || item.status === "sent" || readbackMismatch;
   const auto = item.status === "auto_sent";
-  const pr = item.pr_action ?? null;
-  // 审查准入、等你点合并
-  const canMerge = editable && item.status === "pending" && pr?.kind === "merge";
+  const prs = item.pr_actions ?? [];
+  // 审查准入、等你点合并的 PR 个数
+  const toMerge = prs.filter((p) => p.kind === "merge").length;
+  const canMerge = editable && item.status === "pending" && toMerge > 0;
 
   return (
     <div className="av-chat">
@@ -109,8 +110,8 @@ export default function Conversation({
           </div>
         )}
 
-        {pr && (
-          <div className={`av-sys ${pr.kind === "blocked" ? "bad" : ""}`} data-testid="avatar-pr">
+        {prs.map((pr) => (
+          <div key={pr.url} className={`av-sys ${pr.kind === "blocked" ? "bad" : ""}`} data-testid="avatar-pr">
             <GitMerge />
             <span>
               <button type="button" className="av-link tr" onClick={() => void openUrl(pr.url).catch(() => {})}>
@@ -121,7 +122,7 @@ export default function Conversation({
               {pr.note ? `：${pr.note}` : ""}
             </span>
           </div>
-        )}
+        ))}
 
         {editable && (
           <div className="av-draft">
@@ -155,7 +156,7 @@ export default function Conversation({
               {canMerge && (
                 <button type="button" className="btn btn-sm btn-pri tr" disabled={busy} onClick={() => onMerge(text)}>
                   <GitMerge />
-                  合并并回复
+                  {toMerge > 1 ? `合并 ${toMerge} 个并回复` : "合并并回复"}
                 </button>
               )}
             </div>
