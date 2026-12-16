@@ -653,6 +653,15 @@ function mockStats(range: "today" | "7d" | "30d", botId: string | null) {
       })
       .filter((m) => m.runs > 0)
       .sort((x, y) => y.total_tokens - x.total_tokens),
+    by_group_tokens: [...new Set(cur.map((r) => r.chat_id))]
+      .map((chat) => {
+        const rs = cur.filter((r) => r.chat_id === chat && mockTok(r) > 0);
+        const t = mockTotals(rs);
+        return { key: chat, name: rs[0]?.group_name || "私聊", runs: rs.length, total_tokens: t.total_tokens, cost_usd: t.cost_usd };
+      })
+      .filter((g) => g.total_tokens > 0)
+      .sort((x, y) => y.total_tokens - x.total_tokens)
+      .slice(0, 10),
   };
 }
 

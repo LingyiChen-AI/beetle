@@ -245,6 +245,12 @@ fn conv_err(col: usize, msg: String) -> rusqlite::Error {
 fn row_to_run(row: &Row) -> rusqlite::Result<RunRecord> {
     let engine: String = row.get(7)?;
     let status: String = row.get(10)?;
+    let engine = engine_parse(&engine).map_err(|m| conv_err(7, m))?;
+    // 旧记录没存模型（Codex / agy 不报模型名）：按引擎此刻配置的默认模型显示
+    let model = row
+        .get::<_, Option<String>>(18)?
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| crate::agent::default_model::default_model(engine));
     Ok(RunRecord {
         id: row.get(0)?,
         bot_id: row.get(1)?,
@@ -253,7 +259,7 @@ fn row_to_run(row: &Row) -> rusqlite::Result<RunRecord> {
         trigger_message_id: row.get(4)?,
         sender_name: row.get(5)?,
         text: row.get(6)?,
-        engine: engine_parse(&engine).map_err(|m| conv_err(7, m))?,
+        engine,
         engine_version: row.get(8)?,
         session_id: row.get(9)?,
         status: RunStatus::parse(&status).map_err(|m| conv_err(10, m))?,
@@ -265,7 +271,7 @@ fn row_to_run(row: &Row) -> rusqlite::Result<RunRecord> {
         reply_message_id: row.get(16)?,
         sender_union_id: row.get(17)?,
         usage: RunUsage {
-            model: row.get(18)?,
+            model,
             input_tokens: row.get::<_, i64>(19)?.max(0) as u64,
             output_tokens: row.get::<_, i64>(20)?.max(0) as u64,
             cache_read_tokens: row.get::<_, i64>(21)?.max(0) as u64,

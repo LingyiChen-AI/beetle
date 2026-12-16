@@ -361,7 +361,7 @@ function RunDetailPane({ run: listRun, view, onGoEnv }: { run: RunRecord; view: 
             {run.engine_version ? ` ${run.engine_version}` : ""}
           </span>
           <span className="flex items-center gap-1" data-testid="run-model">
-            <Cpu style={metaIcon} /> {run.usage?.model || "默认模型"}
+            <Cpu style={metaIcon} /> {run.usage?.model || "没读到模型"}
           </span>
         </div>
         {run.error && isTerminal(run.status) && (

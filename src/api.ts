@@ -759,6 +759,14 @@ export interface StatsNamedCount {
   name: string;
   runs: number;
 }
+/** 按群（私聊按会话）的 token 消耗；私聊的 name 是「私聊 · 对方」 */
+export interface StatsGroupTokens {
+  key: string;
+  name: string;
+  runs: number;
+  total_tokens: number;
+  cost_usd: number;
+}
 export interface StatsOverview {
   range: StatsRange;
   bot_id: string | null;
@@ -777,6 +785,8 @@ export interface StatsOverview {
   hourly: number[];
   /** 按模型的 token 消耗，合计倒序 */
   by_model: StatsModelRow[];
+  /** 按群的 token 消耗 Top 10（老版本后端没有这一项） */
+  by_group_tokens?: StatsGroupTokens[];
 }
 /** `botId` 为 null = 全部机器人。 */
 export const statsOverview = (range: StatsRange, botId: string | null) => invoke<StatsOverview>("stats_overview", { range, botId });

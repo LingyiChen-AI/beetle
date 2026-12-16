@@ -6,7 +6,7 @@ import { fmtDur, hm, isToday, relTime, startOfDay } from "../../format";
 import { isTerminal } from "../../runs/merge";
 import { useDayStart } from "../../hooks/useDayStart";
 import { RunChip } from "../common";
-import { EmptyState, Truncate } from "../ui";
+import { EmptyState, Tooltip, Truncate } from "../ui";
 import type { Tab } from "../Workbench";
 import { TRIGGER_LABEL } from "./GroupsTab";
 
@@ -36,6 +36,42 @@ export function statsFromRuns(runs: RunRecord[], now = Date.now()) {
     rate: done.length ? count("replied") / done.length : null,
     avg,
   };
+}
+
+/** 负责项目最多直接显示几个，多出来的收成「+N」，悬停看全部。 */
+const PROJECTS_SHOWN = 1;
+
+/** 负责项目：一行显示，太多时只露前几个，悬停「+N」或整格看全部。 */
+export function ProjectChips({ projects }: { projects: string[] }) {
+  if (projects.length === 0) return <span style={{ color: "var(--dim)" }}>—</span>;
+  const shown = projects.slice(0, PROJECTS_SHOWN);
+  const rest = projects.length - shown.length;
+  const chips = (
+    <span className="flex items-center gap-1" style={{ flexWrap: "nowrap" }} data-testid="group-projects">
+      {shown.map((pr) => (
+        <span key={pr} className="chip c-mut mono">
+          {pr}
+        </span>
+      ))}
+      {rest > 0 && <span className="chip c-mut">+{rest}</span>}
+    </span>
+  );
+  if (rest === 0) return chips;
+  return (
+    <Tooltip
+      content={
+        <span className="flex flex-col gap-1">
+          {projects.map((p) => (
+            <span key={p} className="mono">
+              {p}
+            </span>
+          ))}
+        </span>
+      }
+    >
+      {chips}
+    </Tooltip>
+  );
 }
 
 export default function OverviewTab({
@@ -155,13 +191,7 @@ export default function OverviewTab({
                     <tr key={g.chat_id}>
                       <td style={{ fontWeight: 500, minWidth: 120 }}>{g.name}</td>
                       <td>
-                        <div className="t-chips">
-                          {g.projects.map((pr) => (
-                            <span key={pr} className="chip c-mut mono">
-                              {pr}
-                            </span>
-                          ))}
-                        </div>
+                        <ProjectChips projects={g.projects} />
                       </td>
                       <td className="nw" style={{ color: "var(--muted)" }}>{TRIGGER_LABEL[g.trigger]}</td>
                       <td className="mono nw" style={{ textAlign: "right", color: s.today ? undefined : "var(--dim)" }}>

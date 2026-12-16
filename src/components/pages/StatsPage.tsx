@@ -24,7 +24,7 @@ import { engineLabel, errText, statsOverview, type BotView, type StatsOverview, 
 import { fmtDur, fmtTokens, fmtUsd } from "../../format";
 import { PageHead } from "../common";
 import EChart from "../stats/EChart";
-import { botsOption, engineOption, hourlyOption, rankOption, tokensOption, trendOption, useChartColors } from "../stats/chartTheme";
+import { botsOption, engineOption, groupTokensOption, hourlyOption, rankOption, tokensOption, trendOption, useChartColors } from "../stats/chartTheme";
 import { EmptyState, LoadingState, Segmented, Select, Truncate, type SelectOption } from "../ui";
 
 const RANGES: { value: StatsRange; label: string }[] = [
@@ -173,6 +173,7 @@ function Charts({ s, range, showBots }: { s: StatsOverview; range: StatsRange; s
   const bots = useMemo(() => botsOption(c, s.by_bot), [c, s]);
   const groups = useMemo(() => rankOption(c, s.by_group, c.info), [c, s]);
   const senders = useMemo(() => rankOption(c, s.by_sender, c.series[2]), [c, s]);
+  const groupTokens = useMemo(() => groupTokensOption(c, s.by_group_tokens ?? [], c.series[2]), [c, s]);
   const engines = useMemo(() => engineOption(c, s.by_engine), [c, s]);
   const tokens = useMemo(() => tokensOption(c, s.daily), [c, s]);
   const maxReason = Math.max(1, ...s.failure_reasons.map((r) => r.count));
@@ -212,12 +213,19 @@ function Charts({ s, range, showBots }: { s: StatsOverview; range: StatsRange; s
         <ModelTable s={s} />
       </div>
 
-      <div className="grid grid-cols-2" style={{ gap: 12 }}>
-        <ChartCard icon={Users} title="群 Top 10" hint={`共 ${s.by_group.length} 个群`}>
+      <div className="grid grid-cols-3" style={{ gap: 12 }}>
+        <ChartCard icon={Users} title="群 Top 10" hint={`按运行次数 · 共 ${s.by_group.length} 个群`}>
           {s.by_group.length ? (
             <EChart option={groups} height={rankH(s.by_group.length)} ariaLabel="群 Top 10" testId="chart-groups" />
           ) : (
             <EmptyState compact title="没有群数据" />
+          )}
+        </ChartCard>
+        <ChartCard icon={Coins} title="群 Token 消耗 Top 10" hint="私聊按会话算">
+          {s.by_group_tokens?.length ? (
+            <EChart option={groupTokens} height={rankH(s.by_group_tokens.length)} ariaLabel="群 Token 消耗 Top 10" testId="chart-group-tokens" />
+          ) : (
+            <EmptyState compact title="没有 token 记录" />
           )}
         </ChartCard>
         <ChartCard icon={Users} title="触发人 Top 10" hint={`共 ${s.by_sender.length} 人`}>
@@ -307,9 +315,8 @@ function Charts({ s, range, showBots }: { s: StatsOverview; range: StatsRange; s
   );
 }
 
-/** 按模型的 token 消耗明细。没指定模型的显示「<引擎> 默认模型」。 */
+/** 按模型的 token 消耗明细。模型名由后端给（没指定时取引擎配置里的默认模型），读不到才显示「<引擎>（没读到模型）」。 */
 function ModelTable({ s }: { s: StatsOverview }) {
-  const max = Math.max(1, ...s.by_model.map((m) => m.total_tokens));
   const num = { textAlign: "right" as const, color: "var(--muted)" };
   return (
     <div className="card min-w-0">
@@ -333,16 +340,15 @@ function ModelTable({ s }: { s: StatsOverview }) {
                 <th style={{ textAlign: "right" }}>运行</th>
                 <th style={{ textAlign: "right" }}>输入</th>
                 <th style={{ textAlign: "right" }}>输出</th>
-                <th style={{ textAlign: "right" }}>缓存读 / 写</th>
-                <th style={{ textAlign: "right", minWidth: 150 }}>合计</th>
-                <th style={{ textAlign: "right" }}>金额</th>
+                <th style={{ textAlign: "right" }}>缓存</th>
+                <th style={{ textAlign: "right" }}>合计</th>
               </tr>
             </thead>
             <tbody>
               {s.by_model.map((m) => (
                 <tr key={`${m.engine}/${m.model ?? ""}`}>
-                  <td style={{ maxWidth: 220 }}>
-                    <Truncate text={m.model ?? `${engineLabel(m.engine)} 默认模型`} mono={!!m.model} style={{ fontWeight: 500 }} />
+                  <td style={{ maxWidth: 200 }}>
+                    <Truncate text={m.model ?? `${engineLabel(m.engine)}（没读到模型）`} mono={!!m.model} style={{ fontWeight: 500 }} />
                     <div style={{ color: "var(--dim)", fontSize: 11 }}>{engineLabel(m.engine)}</div>
                   </td>
                   <td className="mono nw" style={num}>
@@ -354,21 +360,26 @@ function ModelTable({ s }: { s: StatsOverview }) {
                   <td className="mono nw" style={num}>
                     {fmtTokens(m.output_tokens)}
                   </td>
-                  <td className="mono nw" style={num}>
-                    {fmtTokens(m.cache_read_tokens)} / {fmtTokens(m.cache_write_tokens)}
-                  </td>
-                  <td className="nw" style={{ textAlign: "right" }}>
-                    <div className="flex items-center justify-end gap-2">
-                      <div className="prog" style={{ width: 60 }}>
-                        <i style={{ width: `${(m.total_tokens / max) * 100}%` }} />
-                      </div>
-                      <span className="mono" style={{ fontWeight: 600 }}>
-                        {fmtTokens(m.total_tokens)}
-                      </span>
+                  {/* 缓存读、写分两行，表格不用横向滚动 */}
+                  <td className="mono nw" style={num} data-testid="model-cache">
+                    <div>
+                      <span style={{ color: "var(--dim)", fontSize: 11 }}>读 </span>
+                      {fmtTokens(m.cache_read_tokens)}
+                    </div>
+                    <div>
+                      <span style={{ color: "var(--dim)", fontSize: 11 }}>写 </span>
+                      {fmtTokens(m.cache_write_tokens)}
                     </div>
                   </td>
-                  <td className="mono nw" style={num}>
-                    {m.cost_usd > 0 ? fmtUsd(m.cost_usd) : "—"}
+                  <td className="nw" style={{ textAlign: "right" }}>
+                    <div className="mono" style={{ fontWeight: 600 }}>
+                      {fmtTokens(m.total_tokens)}
+                    </div>
+                    {m.cost_usd > 0 && (
+                      <div className="mono" style={{ color: "var(--dim)", fontSize: 11 }}>
+                        {fmtUsd(m.cost_usd)}
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

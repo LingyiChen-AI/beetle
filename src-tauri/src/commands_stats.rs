@@ -137,6 +137,18 @@ pub struct NamedCount {
     pub runs: u32,
 }
 
+/// 按群（私聊按会话）的 token 消耗排行的一项。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupTokens {
+    /// chat_id
+    pub key: String,
+    /// 群名；私聊为「私聊 · 对方名字」
+    pub name: String,
+    pub runs: u32,
+    pub total_tokens: u64,
+    pub cost_usd: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EngineRow {
     pub engine: String,
@@ -168,6 +180,8 @@ pub struct StatsOverview {
     pub hourly: Vec<u32>,
     /// 按模型的 token 消耗，按合计倒序
     pub by_model: Vec<ModelRow>,
+    /// 按群的 token 消耗 Top N（只算有 token 记录的运行），按合计倒序
+    pub by_group_tokens: Vec<GroupTokens>,
 }
 
 /// 聚合用到的列。
@@ -434,6 +448,7 @@ pub fn aggregate(rows: &[StatRow], prev: &[StatRow], w: &Window, bot_id: Option<
         })
         .collect();
     by_model.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.model.cmp(&b.model)));
+    let by_group_tokens = group_tokens(&cur, TOP_N);
 
     StatsOverview {
         range: w.range.as_str().into(),
@@ -450,7 +465,33 @@ pub fn aggregate(rows: &[StatRow], prev: &[StatRow], w: &Window, bot_id: Option<
         failure_reasons,
         hourly,
         by_model,
+        by_group_tokens,
     }
+}
+
+/// 按会话（chat_id）汇总 token，取前 `n` 个。名字取最近一次运行的群名；私聊没有群名，写「私聊 · 对方」。
+fn group_tokens(rows: &[&StatRow], n: usize) -> Vec<GroupTokens> {
+    let mut m: HashMap<String, Vec<&StatRow>> = HashMap::new();
+    for r in rows.iter().filter(|r| r.tokens() > 0) {
+        m.entry(r.chat_id.clone()).or_default().push(*r);
+    }
+    let mut out: Vec<GroupTokens> = m
+        .into_iter()
+        .map(|(key, rs)| {
+            let latest = rs.iter().max_by_key(|r| r.started_at).copied();
+            let group = rs.iter().filter(|r| !r.group_name.trim().is_empty()).max_by_key(|r| r.started_at).map(|r| r.group_name.clone());
+            let name = match (group, latest) {
+                (Some(g), _) => g,
+                (None, Some(l)) if !l.sender_name.trim().is_empty() => format!("私聊 · {}", l.sender_name),
+                _ => "私聊".to_string(),
+            };
+            let t = totals(&rs);
+            GroupTokens { key, name, runs: t.runs, total_tokens: t.total_tokens, cost_usd: t.cost_usd }
+        })
+        .collect();
+    out.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.name.cmp(&b.name)));
+    out.truncate(n);
+    out
 }
 
 fn db_err(e: rusqlite::Error) -> String {
@@ -488,6 +529,17 @@ pub fn load_rows(conn: &Connection, from: i64, to: i64, bot_id: Option<&str>) ->
         })
     })
     .map_err(db_err)?
+    .map(|r| {
+        r.map(|mut row| {
+            // 旧记录没存模型（Codex / agy 不报模型名）：按引擎此刻配置的默认模型统计
+            if row.model.as_deref().is_none_or(|m| m.trim().is_empty())
+                && let Ok(e) = serde_json::from_value::<crate::store::config::Engine>(serde_json::Value::String(row.engine.clone()))
+            {
+                row.model = crate::agent::default_model::default_model(e);
+            }
+            row
+        })
+    })
     .collect::<rusqlite::Result<Vec<_>>>()
     .map_err(db_err)
 }
@@ -694,6 +746,43 @@ mod tests {
     }
 
     #[test]
+    fn group_tokens_names_private_chats_and_keeps_top_n() {
+        let mut rows: Vec<StatRow> = Vec::new();
+        let row = |chat: &str, group: &str, who: &str, at: i64, tokens: u64| StatRow {
+            bot_id: "b1".into(),
+            chat_id: chat.into(),
+            group_name: group.into(),
+            sender_name: who.into(),
+            sender_union_id: None,
+            engine: "claude".into(),
+            status: "replied".into(),
+            started_at: at,
+            finished_at: Some(at + 1),
+            sql_count: 0,
+            error: None,
+            model: None,
+            input_tokens: tokens as i64,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: None,
+        };
+        rows.push(row("oc_p", "", "张三", 1, 50));
+        rows.push(row("oc_p", "", "张三", 2, 50));
+        rows.push(row("oc_g", "研发群", "李四", 3, 10));
+        rows.push(row("oc_z", "没用量的群", "王五", 4, 0));
+        for i in 0..TOP_N + 2 {
+            rows.push(row(&format!("oc_{i}"), &format!("群{i}"), "x", 5, 1));
+        }
+        let refs: Vec<&StatRow> = rows.iter().collect();
+        let g = group_tokens(&refs, TOP_N);
+        assert_eq!(g.len(), TOP_N);
+        assert_eq!((g[0].name.as_str(), g[0].runs, g[0].total_tokens), ("私聊 · 张三", 2, 100));
+        assert_eq!(g[1].name, "研发群");
+        assert!(g.iter().all(|x| x.key != "oc_z"), "没有 token 的会话不进排行");
+    }
+
+    #[test]
     fn reason_classification_truncates_and_defaults() {
         assert_eq!(classify_reason(None, "timeout"), "运行超时");
         assert_eq!(classify_reason(Some("   "), "failed"), "未知错误");
@@ -751,6 +840,10 @@ mod tests {
         assert_eq!(s.by_model.len(), 2);
         assert_eq!((s.by_model[0].engine.as_str(), s.by_model[0].model.as_deref(), s.by_model[0].runs, s.by_model[0].total_tokens), ("claude", Some("claude-opus-5-5"), 2, 380));
         assert_eq!((s.by_model[1].engine.as_str(), s.by_model[1].model.as_deref(), s.by_model[1].runs, s.by_model[1].total_tokens), ("codex", None, 2, 170));
+        // 按群：只算有用量的运行，按合计倒序
+        let g: Vec<_> = s.by_group_tokens.iter().map(|g| (g.key.as_str(), g.name.as_str(), g.runs, g.total_tokens)).collect();
+        assert_eq!(g, vec![("oc_1", "oc_1群", 2, 380), ("oc_2", "oc_2群", 2, 170)]);
+        assert!((s.by_group_tokens[0].cost_usd - 0.75).abs() < 1e-9);
 
         // 按机器人筛选
         let s2 = stats_impl(&conn, &w7, Some("b2"), &names()).unwrap();

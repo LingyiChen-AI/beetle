@@ -3,7 +3,7 @@
 // 同一含义的颜色全页固定：成功 = success、失败 = danger、超时 = warning；Claude = 主题色、Codex = info、Antigravity = 紫色（series[3]）。
 import { useEffect, useState } from "react";
 import { fmtDur, fmtTokens } from "../../format";
-import { engineLabel, type StatsBotRow, type StatsDay, type StatsNamedCount } from "../../api";
+import { engineLabel, type StatsBotRow, type StatsDay, type StatsGroupTokens, type StatsNamedCount } from "../../api";
 import type { ChartOption } from "./EChart";
 
 export interface ChartColors {
@@ -218,6 +218,45 @@ export function rankOption(c: ChartColors, rows: StatsNamedCount[], color: strin
         itemStyle: { color, borderRadius: 4 },
         label: { show: true, position: "right", color: c.muted, fontSize: 11 },
         data: data.map((r) => r.runs),
+      },
+    ],
+  };
+}
+
+/** 按群 token 消耗排行：横向条形，条尾标「token 数」，悬停看运行次数和金额。 */
+export function groupTokensOption(c: ChartColors, rows: StatsGroupTokens[], color: string): ChartOption {
+  const ax = axisCommon(c);
+  const data = [...rows].reverse();
+  return {
+    ...base(c),
+    tooltip: {
+      ...base(c).tooltip,
+      trigger: "item",
+      formatter: (p: { dataIndex: number }) => {
+        const r = data[p.dataIndex];
+        if (!r) return "";
+        const cost = r.cost_usd > 0 ? ` · $${r.cost_usd.toFixed(2)}` : "";
+        return `${r.name}<br/>${fmtTokens(r.total_tokens)} token · ${r.runs} 次运行${cost}`;
+      },
+    },
+    grid: { left: 4, right: 56, top: 4, bottom: 4, containLabel: true },
+    xAxis: { type: "value", ...ax, axisLabel: { show: false }, splitLine: { show: false } },
+    yAxis: {
+      type: "category",
+      data: data.map((r) => r.name),
+      ...ax,
+      axisLine: { show: false },
+      axisLabel: { color: c.fgSoft, fontSize: 12, width: 120, overflow: "truncate" },
+    },
+    series: [
+      {
+        type: "bar",
+        barMaxWidth: 14,
+        showBackground: true,
+        backgroundStyle: { color: c.subtle, borderRadius: 4 },
+        itemStyle: { color, borderRadius: 4 },
+        label: { show: true, position: "right", color: c.muted, fontSize: 11, formatter: (p: { value: number }) => fmtTokens(p.value) },
+        data: data.map((r) => r.total_tokens),
       },
     ],
   };

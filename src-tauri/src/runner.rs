@@ -298,7 +298,8 @@ async fn execute<F: Fn(&StepRecord)>(
         extra_writable_dirs,
         extra_env,
     };
-    let req_model = req.model.clone();
+    // 没指定模型时用引擎配置里的默认模型（Codex / agy 的输出里不带模型名）
+    let req_model = req.model.clone().or_else(|| agent::default_model::default_model(rec.engine));
     // 引擎报告了模型（Claude）以引擎为准；Codex / agy 不报，就记机器人配置里指定的模型
     rec.usage.model = req_model.clone();
     let mut spec = engine.launch(&program, &req);

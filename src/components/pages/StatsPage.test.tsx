@@ -75,6 +75,7 @@ describe("数据统计页", () => {
           { engine: "claude", model: "claude-opus-5-5", runs: 6, input_tokens: 10_000, output_tokens: 2_000, cache_read_tokens: 150_000, cache_write_tokens: 5_000, total_tokens: 167_000, cost_usd: 1.234 },
           { engine: "codex", model: null, runs: 2, input_tokens: 2_000, output_tokens: 1_000, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 3_000, cost_usd: 0 },
         ],
+        by_group_tokens: [{ key: "oc_1", name: "研发群", runs: 8, total_tokens: 170_000, cost_usd: 1.234 }],
       }),
     });
     render(<StatsPage views={bots()} />);
@@ -83,10 +84,15 @@ describe("数据统计页", () => {
     expect(within(screen.getByTestId("stat-tokens")).getByTestId("kpi-delta")).toHaveTextContent("+100%");
     const table = screen.getByTestId("model-table");
     expect(table).toHaveTextContent("claude-opus-5-5");
-    expect(table).toHaveTextContent("Codex 默认模型");
+    expect(table).toHaveTextContent("Codex（没读到模型）");
+    // 缓存读、写分两行；金额并进合计那一格，不再单独一列
+    expect(within(table).getAllByTestId("model-cache")[0]).toHaveTextContent("读 15.0 万写 5,000");
+    expect(table).toHaveTextContent("$1.23");
+    expect(within(table).queryByText("金额")).not.toBeInTheDocument();
     expect(table).toHaveTextContent("16.7 万");
     expect(screen.getByText("2 次运行没有 token 记录（旧记录或没跑起来）")).toBeInTheDocument();
     expect(screen.getByTestId("chart-tokens")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-group-tokens")).toBeInTheDocument();
     // 选「分身」按 avatar 筛选
     await userEvent.click(screen.getByRole("combobox", { name: "机器人" }));
     await userEvent.click(await screen.findByRole("option", { name: /分身/ }));
