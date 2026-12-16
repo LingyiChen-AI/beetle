@@ -10,6 +10,7 @@ import {
   avatarList,
   avatarSelfReply,
   avatarSend,
+  avatarMerge,
   avatarSetCategoryAuto,
   avatarSetMode,
   avatarStats,
@@ -200,6 +201,19 @@ export default function AvatarPage({ onCreate }: { onCreate?: () => void } = {})
       }
       afterAct(it.id, updated);
       toast("已以你的名义发出");
+    });
+  const merge = (it: AvatarItem, text: string) =>
+    run(async () => {
+      let updated: AvatarItem;
+      try {
+        updated = await avatarMerge(it.id, text);
+      } catch (e) {
+        const r = await avatarGet(it.id).catch(() => null);
+        if (r) afterAct(it.id, r[0]);
+        throw e;
+      }
+      afterAct(it.id, updated);
+      toast(text.trim() ? "已合并，并以你的名义回复" : "已合并");
     });
   const ignore = (it: AvatarItem) =>
     run(async () => {
@@ -392,6 +406,7 @@ export default function AvatarPage({ onCreate }: { onCreate?: () => void } = {})
                 skill={skill}
                 busy={busy}
                 onSend={(text) => void send(item, text)}
+                onMerge={(text) => void merge(item, text)}
                 onIgnore={() => void ignore(item)}
                 onSelfReply={() => void selfReply(item)}
                 onToggleAuto={(k, v) => void setCategoryAuto(k, v)}

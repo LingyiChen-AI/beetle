@@ -25,6 +25,7 @@ const AVATAR_CMDS = [
   "avatar_set_category_auto",
   "avatar_set_mode",
   "avatar_check_identity",
+  "avatar_user_profile",
 ];
 
 /** 分身命令全部转给开发桩 devMock（每个测试重新加载一份，互不影响）。 */
@@ -46,12 +47,12 @@ const renderPage = () => render(<AvatarPage />, { wrapper: ToastProvider });
 const listItems = () => screen.getAllByTestId(/^avatar-item-/);
 
 describe("分身页面", () => {
-  test("shows pending tab by default with 3 items", async () => {
+  test("shows pending tab by default with 4 items", async () => {
     renderPage();
     await screen.findByTestId("avatar-item-a");
     expect(screen.getByRole("tab", { name: /待确认/ })).toHaveAttribute("aria-selected", "true");
-    expect(listItems()).toHaveLength(3);
-    expect(listItems().map((e) => e.dataset.testid)).toEqual(["avatar-item-a", "avatar-item-b", "avatar-item-c"]);
+    expect(listItems()).toHaveLength(4);
+    expect(listItems().map((e) => e.dataset.testid)).toEqual(["avatar-item-a", "avatar-item-b", "avatar-item-c", "avatar-item-p"]);
     // 默认选中第一条，中间显示原消息和拟好的回复
     expect(screen.getByTestId("avatar-incoming")).toHaveTextContent("工单那个导出 excel 一直转圈");
     expect(screen.getByLabelText("拟好的回复")).toHaveValue(
@@ -123,9 +124,29 @@ describe("分身页面", () => {
     const got = (await mock.mockInvoke("avatar_get", { id: "c" })) as [AvatarItem, unknown[]];
     emitEvent("avatar-item-updated", { ...got[0], status: "sent", final_text: "下周排满了" });
     await waitFor(() => expect(screen.queryByTestId("avatar-item-c")).not.toBeInTheDocument());
-    expect(listItems()).toHaveLength(2);
+    expect(listItems()).toHaveLength(3);
     await userEvent.click(screen.getByRole("tab", { name: /已处理/ }));
     expect(await screen.findByTestId("avatar-item-c")).toBeInTheDocument();
+  });
+
+  test("approved PR shows merge button and merges with reply", async () => {
+    routeToDevMock({ avatar_merge: (a) => mock.mockInvoke("avatar_merge", a) });
+    renderPage();
+    await userEvent.click(await screen.findByTestId("avatar-item-p"));
+    expect(await screen.findByTestId("avatar-pr")).toHaveTextContent("demo-service !84 · 审查已准入，等你合并");
+    // 有合并按钮时，发送降为次要的「只发回复」
+    expect(screen.getByRole("button", { name: "只发回复" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "合并并回复" }));
+    await waitFor(() => expect(callsOf("avatar_merge")).toHaveLength(1));
+    expect(callsOf("avatar_merge")[0]).toEqual({ id: "p", text: "合了哈" });
+    await waitFor(() => expect(screen.queryByTestId("avatar-item-p")).not.toBeInTheDocument());
+  });
+
+  test("items without PR action show no merge button", async () => {
+    renderPage();
+    await screen.findByLabelText("拟好的回复");
+    expect(screen.queryByRole("button", { name: "合并并回复" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("avatar-pr")).not.toBeInTheDocument();
   });
 
   test("open in feishu button opens chat applink", async () => {

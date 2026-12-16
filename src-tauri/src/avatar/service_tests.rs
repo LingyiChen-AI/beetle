@@ -121,6 +121,47 @@ impl AvatarLark for FakeLark {
     }
 }
 
+// ---------- 假 Gitee PR 接口 ----------
+
+struct FakePr {
+    token: Mutex<Option<String>>,
+    open: AtomicBool,
+    head: Mutex<String>,
+    merge_err: Mutex<Option<String>>,
+    /// 合并调用次数
+    merges: AtomicUsize,
+}
+
+impl Default for FakePr {
+    fn default() -> Self {
+        FakePr {
+            token: Mutex::new(Some("tok".into())),
+            open: AtomicBool::new(true),
+            head: Mutex::new("abc123".into()),
+            merge_err: Mutex::new(None),
+            merges: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl crate::avatar::pr_merge::PrApi for FakePr {
+    fn info(&self, _pr: crate::dispatcher::pr_link::PrRef, _token: String) -> BoxFuture<'static, Result<crate::avatar::pr_merge::PrInfo, String>> {
+        let info = crate::avatar::pr_merge::PrInfo { open: self.open.load(Ordering::SeqCst), head_sha: self.head.lock().unwrap().clone() };
+        Box::pin(async move { Ok(info) })
+    }
+    fn merge(&self, _pr: crate::dispatcher::pr_link::PrRef, _token: String) -> BoxFuture<'static, Result<(), String>> {
+        self.merges.fetch_add(1, Ordering::SeqCst);
+        let r = match self.merge_err.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        };
+        Box::pin(async move { r })
+    }
+    fn token(&self, _env: &str) -> Option<String> {
+        self.token.lock().unwrap().clone()
+    }
+}
+
 // ---------- 假传输层：只报一次已连接，然后等停止 ----------
 
 /// 带一个「正在运行的长连接数」计数。
@@ -175,6 +216,7 @@ struct Env {
     live: Arc<AtomicUsize>,
     /// 服务时钟，测试里可拨。
     now: Arc<AtomicI64>,
+    pr: Arc<FakePr>,
 }
 
 /// 生成 Claude stream-json 夹具：init（带 session）+ result（最终文本）。
@@ -231,6 +273,7 @@ fn env_with(final_text: &str, lark: FakeLark, mode: AvatarMode) -> Env {
     let now = Arc::new(AtomicI64::new(NOW));
     let clock_now = now.clone();
     let store = Arc::new(AvatarStore::open(dir.path().join("avatar.db")).unwrap());
+    let pr = Arc::new(FakePr::default());
     let svc = AvatarService::new(AvatarDeps {
         store,
         runner,
@@ -238,9 +281,10 @@ fn env_with(final_text: &str, lark: FakeLark, mode: AvatarMode) -> Env {
         transport,
         events: Arc::new(Rec::default()),
         clock: Arc::new(move || clock_now.load(Ordering::SeqCst)),
+        pr_api: pr.clone(),
     });
     let cfg = avatar_cfg(mode);
-    Env { _home: home, _dir: dir, svc, lark, runs, factory_calls, cfg, live, now }
+    Env { _home: home, _dir: dir, svc, lark, runs, factory_calls, cfg, live, now, pr }
 }
 
 fn env(final_text: &str) -> Env {
@@ -852,4 +896,137 @@ async fn redacted_reply_goes_pending() {
     assert_eq!(item.status, ItemStatus::Pending);
     assert_eq!(item.reason, "回复里出现了凭据，已打码，等你确认");
     assert!(e.lark.sent().is_empty());
+}
+
+// ---------- PR 合并请求 ----------
+
+const PR_URL: &str = "https://gitee.com/example/demo-service/pulls/84";
+
+fn ai_pr(reply: &str) -> String {
+    let block = json!({
+        "category": "release", "confidence": 0.9, "conclusion": "请你合并 PR",
+        "reply": reply, "writes": [], "pr_request": true
+    });
+    format!("```json\n{block}\n```")
+}
+
+fn pr_ask() -> Vec<RawMsg> {
+    vec![p2p_msg("om_pr", "on_zhang", NOW - 25_000, &format!("[fix(erp): xx]({PR_URL}) 审核通过一下"))]
+}
+
+/// 存一份审查记录：审的是 `sha`，带 `high` 个未解决的高问题。
+fn save_review(sha: &str, high: usize) {
+    let findings: Vec<Value> = (0..high).map(|_| json!({"severity": "high", "status": "new", "text": "有问题"})).collect();
+    let r: crate::review_card::ReviewResult =
+        serde_json::from_value(json!({"repo": "demo-service", "pr": 84, "head_sha": sha, "findings": findings})).unwrap();
+    let pr = crate::avatar::pr_merge::first_gitee_pr(PR_URL).unwrap();
+    crate::review_card::save_state(&pr, &r).unwrap();
+}
+
+fn set_automations(e: &mut Env, merge: AutoLevel, ask: AutoLevel) {
+    let av = e.cfg.avatar.as_mut().unwrap();
+    av.automations.merge_pr = merge;
+    av.automations.ask_review = ask;
+}
+
+#[tokio::test]
+async fn pr_pass_confirm_waits_then_merge_and_reply() {
+    let e = env(&ai_pr("合了哈"));
+    save_review("abc123", 0);
+    prime(&e);
+    let item = process(&e, pr_ask()).await.unwrap();
+    assert_eq!(item.status, ItemStatus::Pending, "默认要确认：{}", item.reason);
+    let act = item.pr_action.clone().expect("挂上待合并");
+    assert_eq!((act.kind.as_str(), act.label.as_str(), act.head_sha.as_str()), ("merge", "demo-service !84", "abc123"));
+    assert_eq!(e.pr.merges.load(Ordering::SeqCst), 0, "要确认时不合并");
+    assert!(e.lark.sent().is_empty());
+
+    let done = e.svc.merge_item(&item.id, "合了哈").await.expect("合并并回复");
+    assert_eq!(e.pr.merges.load(Ordering::SeqCst), 1);
+    assert_eq!(done.status, ItemStatus::Sent);
+    assert_eq!(e.lark.sent()[0].2, "合了哈");
+    let db = e.svc.inner.deps.store.get_item(&item.id).unwrap().unwrap();
+    assert_eq!(db.pr_action.unwrap().kind, "merged");
+    assert!(db.writes.iter().any(|w| w == "合并了 PR demo-service !84"));
+}
+
+#[tokio::test]
+async fn pr_merge_refuses_when_new_commit_pushed_after_review() {
+    let e = env(&ai_pr("合了哈"));
+    save_review("abc123", 0);
+    prime(&e);
+    let item = process(&e, pr_ask()).await.unwrap();
+    *e.pr.head.lock().unwrap() = "def456".into();
+    let err = e.svc.merge_item(&item.id, "合了哈").await.unwrap_err();
+    assert!(err.contains("新提交"), "{err}");
+    assert_eq!(e.pr.merges.load(Ordering::SeqCst), 0);
+    assert!(e.lark.sent().is_empty());
+}
+
+#[tokio::test]
+async fn pr_pass_auto_merges_and_sends_even_for_release() {
+    let mut e = env(&ai_pr("合了哈"));
+    save_review("abc123", 0);
+    set_automations(&mut e, AutoLevel::Auto, AutoLevel::Confirm);
+    prime(&e);
+    let item = process(&e, pr_ask()).await.unwrap();
+    assert_eq!(item.status, ItemStatus::AutoSent, "{}", item.reason);
+    assert_eq!(e.pr.merges.load(Ordering::SeqCst), 1);
+    assert_eq!(e.lark.sent()[0].2, "合了哈");
+    assert_eq!(item.pr_action.unwrap().kind, "merged");
+}
+
+#[tokio::test]
+async fn pr_auto_merge_failure_goes_pending() {
+    let mut e = env(&ai_pr("合了哈"));
+    save_review("abc123", 0);
+    set_automations(&mut e, AutoLevel::Auto, AutoLevel::Confirm);
+    *e.pr.merge_err.lock().unwrap() = Some("有冲突".into());
+    prime(&e);
+    let item = process(&e, pr_ask()).await.unwrap();
+    assert_eq!(item.status, ItemStatus::Pending);
+    assert!(item.reason.contains("有冲突"), "{}", item.reason);
+    assert_eq!(item.pr_action.unwrap().kind, "merge", "失败后还能手动再点合并");
+    assert!(e.lark.sent().is_empty());
+}
+
+#[tokio::test]
+async fn pr_without_review_asks_to_submit_review() {
+    let mut e = env(&ai_pr("先走一下代码审查哈"));
+    prime(&e);
+    let item = process(&e, pr_ask()).await.unwrap();
+    assert_eq!(item.status, ItemStatus::Pending);
+    assert_eq!(item.pr_action.as_ref().unwrap().kind, "ask_review");
+
+    // 审的是旧提交也算没审；自动档直接发出提醒
+    save_review("old999", 0);
+    set_automations(&mut e, AutoLevel::Auto, AutoLevel::Auto);
+    prime(&e);
+    let msg = vec![p2p_msg("om_pr2", "on_zhang", NOW - 20_000, &format!("{PR_URL} 合一下"))];
+    let item = process(&e, msg).await.unwrap();
+    assert_eq!(item.status, ItemStatus::AutoSent, "{}", item.reason);
+    assert_eq!(e.pr.merges.load(Ordering::SeqCst), 0, "没审查不合并");
+    assert_eq!(e.lark.sent()[0].2, "先走一下代码审查哈");
+}
+
+#[tokio::test]
+async fn pr_blocked_or_off_keeps_normal_flow() {
+    let mut e = env(&ai_pr("还有问题，改完再合"));
+    save_review("abc123", 1);
+    set_automations(&mut e, AutoLevel::Auto, AutoLevel::Auto);
+    prime(&e);
+    let item = process(&e, pr_ask()).await.unwrap();
+    assert_eq!(item.status, ItemStatus::Pending, "发版类照旧等确认");
+    assert_eq!(item.pr_action.as_ref().unwrap().kind, "blocked");
+    assert_eq!(e.pr.merges.load(Ordering::SeqCst), 0);
+
+    // 关：准入也不介入
+    save_review("abc123", 0);
+    set_automations(&mut e, AutoLevel::Off, AutoLevel::Off);
+    prime(&e);
+    let msg = vec![p2p_msg("om_pr3", "on_zhang", NOW - 20_000, &format!("{PR_URL} 合一下"))];
+    let item = process(&e, msg).await.unwrap();
+    assert_eq!(item.status, ItemStatus::Pending);
+    assert!(item.pr_action.is_none());
+    assert_eq!(e.pr.merges.load(Ordering::SeqCst), 0);
 }

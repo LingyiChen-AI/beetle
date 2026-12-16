@@ -21,13 +21,16 @@ use super::decide::{DecideInput, Decision, decide};
 use super::intake::{Debouncer, QUIET_MS, RawMsg, owner_replied_after, relevant};
 use super::lark::AvatarLark;
 use super::poller::run_poller;
+use super::pr_merge::{self, PrApi, PrCheck};
 use super::result::parse_ai_result;
-use super::service_prep::{avatar_bot, avatar_group, full_time, incoming_to_raw, trigger_text, write_avatar_input};
-use super::store::{AvatarItem, AvatarStore, ItemStatus};
+use super::service_prep::{
+    avatar_bot, avatar_group, full_time, incoming_to_raw, main_skill_md, trigger_text, voice_note, write_avatar_input,
+};
+use super::store::{AvatarItem, AvatarStore, ItemStatus, PrAction};
 use crate::agent::PromptContext;
 use crate::feishu::transport::{IncomingMessage, Status};
 use crate::runner::{Outcome, RunInput, RunnerDeps, run_once};
-use crate::store::avatar_config::{AvatarConfig, AvatarMode};
+use crate::store::avatar_config::{AutoLevel, AvatarConfig, AvatarMode};
 use crate::store::config::AppConfig;
 use crate::store::runs::StepRecord;
 use crate::store::secrets;
@@ -105,6 +108,8 @@ pub struct AvatarDeps {
     pub transport: TransportFactory,
     pub events: Arc<dyn AvatarEvents>,
     pub clock: Clock,
+    /// Gitee PR 接口（合并请求用）
+    pub pr_api: Arc<dyn PrApi>,
 }
 
 /// 正在运行的一套后台任务的控制柄。
@@ -521,8 +526,11 @@ impl Inner {
             }
         }
 
-        // 5–6 跑 AI
-        let ai = self.run_ai(&cfg, av, &item, &batch, &context, &owner, cancel.clone()).await;
+        // 5 消息里有 Gitee PR 链接：先查 PR 状态和审查结果，告诉 AI
+        let pr_check = self.check_pr(&cfg, &item.msg_text).await;
+
+        // 6 跑 AI
+        let ai = self.run_ai(&cfg, av, &item, &batch, &context, &owner, pr_check.as_ref(), cancel.clone()).await;
         let (text, creds) = match ai {
             Ok(t) => t,
             Err(reason) => {
@@ -578,17 +586,42 @@ impl Inner {
             msg_age_ms: now - last.create_ms,
             recent_auto_in_chat: recent,
         });
+        // 发送人 union_id 没换出来、又配了不处理名单：名单可能没拦住
+        let unknown_sender = batch.iter().any(|m| m.sender_union_id.starts_with("ou_"));
+        let unsafe_auto = unknown_sender && !dav.ignore_users.is_empty();
         if leaked {
             decision = Decision::Pending("回复里出现了凭据，已打码，等你确认".into());
-        } else if decision == Decision::Send && batch.iter().any(|m| m.sender_union_id.starts_with("ou_")) {
+        } else if decision == Decision::Send && unknown_sender {
             // 发送人 union_id 没换出来，不处理名单可能没拦住：不自动发
             decision = Decision::Pending("发送人身份没查到，先等你确认".into());
+        }
+        // PR 自动化：对方在请你合并 PR 时，按审查结果和自动化档位覆盖上面的判定
+        let pr_request = parsed.as_ref().is_some_and(|r| r.pr_request);
+        if let Some(c) = pr_check.as_ref().filter(|_| pr_request) {
+            let blocked = if leaked {
+                Some("回复里出现了凭据，已打码，等你确认")
+            } else if unsafe_auto {
+                Some("发送人身份没查到，先等你确认")
+            } else if !self.sending_allowed(&cancel) {
+                Some(self.blocked_reason())
+            } else {
+                None
+            };
+            if let Some(d) = self.pr_automation(&cfg, dav, c, &mut item, blocked).await {
+                decision = d;
+            }
         }
         match decision {
             // AI 跑的时候分身被停掉或改成关闭了：不发，留给人工确认
             Decision::Send if !self.sending_allowed(&cancel) => {
                 item.status = ItemStatus::Pending;
                 item.reason = self.blocked_reason().into();
+            }
+            Decision::Send if item.draft.trim().is_empty() => {
+                // PR 合并完了但 AI 没起草回复：记为已处理，不发消息
+                item.status = ItemStatus::AutoSent;
+                item.decided_at = Some(self.now());
+                item.reason = "已合并，AI 没有拟回复，没发消息".into();
             }
             Decision::Send => {
                 let draft = item.draft.clone();
@@ -616,6 +649,7 @@ impl Inner {
         batch: &[RawMsg],
         context: &[RawMsg],
         owner: &str,
+        pr_check: Option<&PrCheck>,
         cancel: CancellationToken,
     ) -> Result<(String, Vec<String>), String> {
         let bot = avatar_bot(av);
@@ -648,6 +682,14 @@ impl Inner {
             time: full_time(last.create_ms),
             pr_url: None,
             followup: None,
+            extra: Some({
+                let mut e = voice_note(av, main_skill_md(av).as_deref());
+                if let Some(c) = pr_check {
+                    e.push('\n');
+                    e.push_str(&pr_merge::prompt_note(c));
+                }
+                e
+            }),
         };
         let resume = lock(&self.sessions).get(&item.chat_id).cloned();
         let input = RunInput {
@@ -680,6 +722,112 @@ impl Inner {
             Outcome::Timeout => Err(rec.error.unwrap_or_else(|| "AI 处理超时".into())),
             Outcome::Cancelled => Err("分身已停止，处理被取消".into()),
             Outcome::AgentUnavailable => Err(rec.error.unwrap_or_else(|| "本机 AI 不可用".into())),
+        }
+    }
+
+    /// 消息里有 Gitee PR 链接时查 PR 状态、令牌和审查结果；没有链接为 None。
+    async fn check_pr(&self, cfg: &AppConfig, text: &str) -> Option<PrCheck> {
+        let pr = pr_merge::first_gitee_pr(text)?;
+        let api = self.deps.pr_api.clone();
+        let env = crate::pr_comment::token_env(&pr, cfg);
+        let token = {
+            let api = api.clone();
+            blocking(move || Ok(api.token(&env))).await.ok().flatten()
+        };
+        let info = match &token {
+            Some(t) => api.info(pr.clone(), t.clone()).await,
+            None => Err(format!("没有配置 {}", crate::pr_comment::token_env(&pr, cfg))),
+        };
+        let review = {
+            let pr = pr.clone();
+            blocking(move || Ok(pr_merge::load_review(&pr))).await.ok().flatten()
+        };
+        let gate = pr_merge::gate(review.as_ref(), info.as_ref().map(|i| i.head_sha.as_str()).unwrap_or_default());
+        Some(PrCheck { pr, token, info, gate })
+    }
+
+    /// 合并前再查一次：PR 还开着、最新提交还是审查过的那个、审查仍然准入，再调接口合并。
+    async fn merge_checked(&self, cfg: &AppConfig, pr: &crate::dispatcher::pr_link::PrRef, head_sha: &str) -> Result<(), String> {
+        let c = self.check_pr(cfg, &pr.url()).await.ok_or("不是 Gitee PR 链接")?;
+        let token = c.token.clone().ok_or_else(|| format!("没有配置 {}", crate::pr_comment::token_env(pr, cfg)))?;
+        let info = c.info.clone()?;
+        if !info.open {
+            return Err("PR 已经不是打开状态（已合并或已关闭）".into());
+        }
+        if !head_sha.is_empty() && !info.head_sha.eq_ignore_ascii_case(head_sha) {
+            return Err("审查之后 PR 又推了新提交，需要重新审查".into());
+        }
+        if !c.mergeable() {
+            return Err(c.summary());
+        }
+        self.deps.pr_api.merge(pr.clone(), token).await
+    }
+
+    /// PR 自动化：返回 Some(新判定) 覆盖原判定；None 表示不介入。`blocked` 为不能自动执行的原因。
+    async fn pr_automation(
+        &self,
+        cfg: &AppConfig,
+        av: &AvatarConfig,
+        c: &PrCheck,
+        item: &mut AvatarItem,
+        blocked: Option<&str>,
+    ) -> Option<Decision> {
+        let action = |kind: &str, note: String| PrAction {
+            url: c.pr.url(),
+            label: pr_merge::label(&c.pr),
+            head_sha: c.head_sha(),
+            kind: kind.to_string(),
+            note,
+        };
+        if c.mergeable() {
+            match av.automations.merge_pr {
+                AutoLevel::Off => None,
+                AutoLevel::Confirm => {
+                    item.pr_action = Some(action("merge", c.summary()));
+                    Some(Decision::Pending("审查已准入，等你点「合并并回复」".into()))
+                }
+                AutoLevel::Auto => {
+                    if let Some(why) = blocked {
+                        item.pr_action = Some(action("merge", c.summary()));
+                        return Some(Decision::Pending(why.to_string()));
+                    }
+                    match self.merge_checked(cfg, &c.pr, &c.head_sha()).await {
+                        Ok(()) => {
+                            item.pr_action = Some(action("merged", format!("已合并 {}", pr_merge::label(&c.pr))));
+                            item.writes.push(format!("合并了 PR {}", pr_merge::label(&c.pr)));
+                            Some(Decision::Send)
+                        }
+                        Err(e) => {
+                            item.pr_action = Some(action("merge", format!("自动合并失败：{e}")));
+                            Some(Decision::Pending(format!("自动合并失败：{e}")))
+                        }
+                    }
+                }
+            }
+        } else if c.needs_review() {
+            match av.automations.ask_review {
+                AutoLevel::Off => None,
+                AutoLevel::Confirm => {
+                    item.pr_action = Some(action("ask_review", c.summary()));
+                    Some(Decision::Pending("还没审查，回复对方先提审，等你确认".into()))
+                }
+                AutoLevel::Auto if item.draft.trim().is_empty() => {
+                    item.pr_action = Some(action("ask_review", c.summary()));
+                    Some(Decision::Pending("AI 没有拟回复".into()))
+                }
+                AutoLevel::Auto => {
+                    item.pr_action = Some(action("ask_review", c.summary()));
+                    Some(match blocked {
+                        Some(why) => Decision::Pending(why.to_string()),
+                        None => Decision::Send,
+                    })
+                }
+            }
+        } else {
+            // 审查没过 / 没令牌 / PR 已关：不改判定，只把情况挂在事项上给主人看
+            let kind = if matches!(c.gate, pr_merge::Gate::Blocked { .. }) { "blocked" } else { "note" };
+            item.pr_action = Some(action(kind, c.summary()));
+            None
         }
     }
 
@@ -885,6 +1033,37 @@ impl AvatarService {
             return Err(item.reason.clone());
         }
         Ok(item)
+    }
+
+    /// 「合并并回复」：先合并（合并前再核对一遍 PR 和审查），成功后照手动发送的流程发出回复。
+    pub async fn merge_item(&self, id: &str, text: &str) -> Result<AvatarItem, String> {
+        let inner = &self.inner;
+        let mut item = inner.deps.store.get_item(id)?.ok_or_else(|| "找不到这条事项".to_string())?;
+        check_sendable(&item)?;
+        let Some(act) = item.pr_action.clone().filter(|a| a.kind == "merge") else {
+            return Err("这条不是待合并的 PR".into());
+        };
+        let pr = pr_merge::first_gitee_pr(&act.url).ok_or("PR 链接不对")?;
+        let cfg = lock(&inner.cfg).clone().ok_or("分身还没启动")?;
+        if !lock(&inner.sending).insert(id.to_string()) {
+            return Err("这条正在处理，请稍候".into());
+        }
+        let merged = inner.merge_checked(&cfg, &pr, &act.head_sha).await;
+        lock(&inner.sending).remove(id);
+        if let Err(e) = merged {
+            if let Some(a) = item.pr_action.as_mut() {
+                a.note = format!("合并失败：{e}");
+            }
+            inner.save(&item);
+            return Err(format!("合并失败：{e}"));
+        }
+        item.pr_action = Some(PrAction { kind: "merged".into(), note: format!("已合并 {}", act.label), ..act.clone() });
+        item.writes.push(format!("合并了 PR {}", act.label));
+        inner.save(&item);
+        if text.trim().is_empty() {
+            return inner.finish_item(id, ItemStatus::Sent, "已合并，没有回复");
+        }
+        self.send_item(id, text).await
     }
 
     pub fn ignore_item(&self, id: &str) -> Result<AvatarItem, String> {

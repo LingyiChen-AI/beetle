@@ -84,7 +84,18 @@ fn post_text(body: &Value) -> String {
         let mut line = String::new();
         for el in para.as_array().into_iter().flatten() {
             match el["tag"].as_str().unwrap_or_default() {
-                "text" | "a" => line.push_str(el["text"].as_str().unwrap_or_default()),
+                "text" => line.push_str(el["text"].as_str().unwrap_or_default()),
+                // 链接保留地址（Markdown 写法），AI 和客户端（PR 识别）才看得到
+                "a" => {
+                    let text = el["text"].as_str().unwrap_or_default();
+                    match el["href"].as_str().filter(|h| !h.is_empty()) {
+                        Some(h) if text.is_empty() || text == h => line.push_str(h),
+                        Some(h) => line.push_str(&format!("[{text}]({h})")),
+                        None => line.push_str(text),
+                    }
+                }
+                "img" => line.push_str("[图片]"),
+                "media" => line.push_str("[视频]"),
                 "at" => {
                     line.push('@');
                     line.push_str(el["user_name"].as_str().unwrap_or_default());
@@ -269,6 +280,18 @@ fn lock_cache() -> std::sync::MutexGuard<'static, HashMap<String, UnionEntry>> {
     union_cache().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `contact +get-user` 的返回 → (union_id, 姓名)。
+/// 实测用户身份查同事时常常不给 union_id、只给姓名：这时 id 保留原 open_id，姓名照样带回，
+/// 免得发送人名字也跟着丢（界面上只剩一个「?」）。两样都没有才是 None。
+fn union_entry(v: &Value, open_id: &str) -> UnionEntry {
+    let name = v.pointer("/data/user/name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
+    match v.pointer("/data/user/union_id").and_then(|u| u.as_str()).filter(|s| !s.is_empty()) {
+        Some(u) => Some((u.to_string(), name)),
+        None if !name.is_empty() => Some((open_id.to_string(), name)),
+        None => None,
+    }
+}
+
 /// 查 open_id 对应的 (union_id, 姓名)。Err 表示查询本身失败（不缓存）。
 fn union_of(cli: &LarkCli, open_id: &str) -> Result<UnionEntry, String> {
     if let Some(hit) = lock_cache().get(open_id) {
@@ -276,11 +299,7 @@ fn union_of(cli: &LarkCli, open_id: &str) -> Result<UnionEntry, String> {
     }
     let v = cli.run_json(&["contact", "+get-user", "--user-id", open_id, "--user-id-type", "open_id", "--as", "user"])?;
     check_ok(&v)?;
-    let found = (|| {
-        let union = v.pointer("/data/user/union_id")?.as_str().filter(|s| !s.is_empty())?.to_string();
-        let name = v.pointer("/data/user/name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
-        Some((union, name))
-    })();
+    let found = union_entry(&v, open_id);
     lock_cache().insert(open_id.to_string(), found.clone());
     Ok(found)
 }
@@ -300,7 +319,65 @@ fn cached_owner(cli: &LarkCli) -> Result<UserIds, String> {
 /// 前端人员搜索拿到的 open_id（ou_，lark-cli 命名空间）换成 (union_id, 姓名)。
 /// Ok(None)：接口成功但没有 union_id；Err：查询本身失败。
 pub fn open_id_to_union(open_id: &str) -> Result<Option<(String, String)>, String> {
-    union_of(&LarkCli::detect()?, open_id)
+    // 只拿到姓名、没有 union_id 的不算换成功
+    Ok(union_of(&LarkCli::detect()?, open_id)?.filter(|(u, _)| u != open_id))
+}
+
+/// 发送人的姓名和头像，给分身页面显示用。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct UserProfile {
+    pub name: String,
+    /// 72x72 头像地址；查不到为空
+    pub avatar: String,
+}
+
+fn profile_cache() -> &'static Mutex<HashMap<String, UserProfile>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, UserProfile>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 搜索用户接口（`GET /open-apis/search/v1/user`）的返回里，取 open_id 对应那个人的 72 像素头像。
+fn avatar_in_search(v: &Value, open_id: &str) -> String {
+    v.pointer("/data/users")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.iter().find(|u| u["open_id"].as_str() == Some(open_id)))
+        .and_then(|u| u.pointer("/avatar/avatar_72").and_then(|s| s.as_str()))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// 查发送人姓名和头像。`id` 是 open_id（ou_）或 union_id（on_）。
+/// 实测用户身份下 `contact +get-user` 不给头像、通讯录用户接口缺权限，
+/// 只有搜索用户接口带头像：先按 id 取姓名和 open_id，再按姓名搜，用 open_id 对上那个人。
+/// 成功才缓存；头像没搜到时只返回姓名。
+pub fn user_profile(id: &str) -> Result<UserProfile, String> {
+    if let Some(p) = profile_cache().lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+        return Ok(p.clone());
+    }
+    let cli = LarkCli::detect()?;
+    let id_type = if id.starts_with("on_") { "union_id" } else { "open_id" };
+    let v = cli.run_json(&["contact", "+get-user", "--user-id", id, "--user-id-type", id_type, "--as", "user"])?;
+    check_ok(&v)?;
+    let name = v.pointer("/data/user/name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
+    let open_id = v
+        .pointer("/data/user/open_id")
+        .or_else(|| v.pointer("/data/user/user_id"))
+        .and_then(|s| s.as_str())
+        .filter(|s| s.starts_with("ou_"))
+        .unwrap_or(if id_type == "open_id" { id } else { "" })
+        .to_string();
+    let mut avatar = String::new();
+    if !name.is_empty() && !open_id.is_empty() {
+        let params = serde_json::json!({ "query": name, "page_size": "20" }).to_string();
+        if let Ok(s) = cli.run_json(&["api", "GET", "/open-apis/search/v1/user", "--as", "user", "--params", &params])
+            && check_ok(&s).is_ok()
+        {
+            avatar = avatar_in_search(&s, &open_id);
+        }
+    }
+    let p = UserProfile { name, avatar };
+    profile_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), p.clone());
+    Ok(p)
 }
 
 /// 补 union_id：主人本人的 open_id 直接换成主人 union_id，不发查询（主人不能因为一次查询失败就被当成别人）；
@@ -471,12 +548,45 @@ mod tests {
         // 多行文本完整
         assert_eq!(msgs[1].text, "收到，\n稍后回复你");
         assert_eq!(msgs[1].parent_id, None);
-        // post：段落换行，a / at 都取文本
-        assert_eq!(msgs[2].text, "看下文档\n@李四 谢谢");
+        // post：段落换行，链接带地址，at 取名字
+        assert_eq!(msgs[2].text, "看下[文档](https://example.com/doc)\n@李四 谢谢");
         assert_eq!(msgs[3].text, "[图片]");
         // 机器人发送人
         assert!(msgs[4].sender_is_bot);
         assert_eq!(msgs[4].text, "[interactive]");
+    }
+
+    #[test]
+    fn post_links_keep_href() {
+        let body = serde_json::json!({"title": "", "content": [[
+            {"tag": "a", "text": "fix: xx · Pull Request !86", "href": "https://gitee.com/o/r/pulls/86"},
+            {"tag": "text", "text": " 看下"}
+        ], [
+            {"tag": "a", "text": "https://x.cn/a", "href": "https://x.cn/a"},
+            {"tag": "a", "text": "无地址"}
+        ]]});
+        assert_eq!(post_text(&body), "[fix: xx · Pull Request !86](https://gitee.com/o/r/pulls/86) 看下\nhttps://x.cn/a无地址");
+    }
+
+    #[test]
+    fn union_entry_keeps_name_without_union_id() {
+        // 实测：用户身份查同事只返回 name + user_id，没有 union_id
+        let v = serde_json::json!({"ok": true, "data": {"user": {"name": "张三", "user_id": "ou_a"}}});
+        assert_eq!(union_entry(&v, "ou_a"), Some(("ou_a".into(), "张三".into())));
+        let v = serde_json::json!({"ok": true, "data": {"user": {"name": "张三", "union_id": "on_a"}}});
+        assert_eq!(union_entry(&v, "ou_a"), Some(("on_a".into(), "张三".into())));
+        let v = serde_json::json!({"ok": true, "data": {"user": {}}});
+        assert_eq!(union_entry(&v, "ou_a"), None);
+    }
+
+    #[test]
+    fn avatar_in_search_matches_open_id() {
+        let v = serde_json::json!({"data": {"users": [
+            {"open_id": "ou_b", "name": "张三", "avatar": {"avatar_72": "https://x/b72"}},
+            {"open_id": "ou_a", "name": "张三", "avatar": {"avatar_72": "https://x/a72"}}
+        ]}});
+        assert_eq!(avatar_in_search(&v, "ou_a"), "https://x/a72");
+        assert_eq!(avatar_in_search(&v, "ou_c"), "");
     }
 
     #[test]

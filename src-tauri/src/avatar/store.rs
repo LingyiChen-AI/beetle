@@ -88,6 +88,25 @@ pub struct AvatarItem {
     pub writes: Vec<String>,
     /// 群里回复用的根消息 id
     pub root_msg_id: String,
+    /// 和 PR 有关的自动化（请你合并 PR 时）；没有为 None
+    pub pr_action: Option<PrAction>,
+}
+
+/// 一条事项上挂的 PR 自动化。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrAction {
+    /// PR 规范链接
+    pub url: String,
+    /// 界面上显示的名字，如 `demo-service !84`
+    pub label: String,
+    /// 审查时（也是要合并的）PR 最新提交
+    #[serde(default)]
+    pub head_sha: String,
+    /// merge：审查准入、等你点合并 / merged：已合并 / ask_review：回复对方先提审 / blocked：审查没过
+    pub kind: String,
+    /// 给主人看的一句说明（审查情况、合并失败原因等）
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -113,7 +132,7 @@ fn db_err(e: rusqlite::Error) -> String {
 
 const COLS: &str = "id, run_id, chat_id, chat_name, chat_type, sender_union_id, sender_name, \
     msg_text, received_at, category, confidence, conclusion, draft, final_text, edited, status, \
-    reason, sent_msg_id, decided_at, created_at, writes, root_msg_id";
+    reason, sent_msg_id, decided_at, created_at, writes, root_msg_id, pr_action";
 
 fn conv_err(idx: usize, msg: String) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -150,6 +169,7 @@ fn row_to_item(row: &Row) -> rusqlite::Result<AvatarItem> {
         created_at: row.get(19)?,
         writes: serde_json::from_str(&writes).unwrap_or_default(),
         root_msg_id: row.get(21)?,
+        pr_action: row.get::<_, Option<String>>(22)?.and_then(|t| serde_json::from_str(&t).ok()),
     })
 }
 
@@ -187,7 +207,8 @@ impl AvatarStore {
                 decided_at INTEGER,
                 created_at INTEGER NOT NULL,
                 writes TEXT NOT NULL DEFAULT '[]',
-                root_msg_id TEXT NOT NULL
+                root_msg_id TEXT NOT NULL,
+                pr_action TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_avatar_items_status ON avatar_items(status, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_avatar_items_chat ON avatar_items(chat_id, status);
@@ -204,6 +225,14 @@ impl AvatarStore {
             );",
         )
         .map_err(db_err)?;
+        // 老库补列：pr_action（PR 自动化）
+        let has_pr: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('avatar_items') WHERE name = 'pr_action'")
+            .and_then(|mut st| st.exists([]))
+            .map_err(db_err)?;
+        if !has_pr {
+            conn.execute_batch("ALTER TABLE avatar_items ADD COLUMN pr_action TEXT").map_err(db_err)?;
+        }
         Ok(AvatarStore { conn: Mutex::new(conn) })
     }
 
@@ -227,7 +256,7 @@ impl AvatarStore {
         tx.execute(
             &format!(
                 "INSERT INTO avatar_items ({COLS}) VALUES \
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)"
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)"
             ),
             params![
                 item.id,
@@ -252,6 +281,7 @@ impl AvatarStore {
                 item.created_at,
                 serde_json::to_string(&item.writes).unwrap_or_else(|_| "[]".into()),
                 item.root_msg_id,
+                item.pr_action.as_ref().and_then(|a| serde_json::to_string(a).ok()),
             ],
         )
         .map_err(db_err)?;
@@ -273,7 +303,7 @@ impl AvatarStore {
              sender_union_id=?6, sender_name=?7, msg_text=?8, received_at=?9, category=?10, \
              confidence=?11, conclusion=?12, draft=?13, final_text=?14, edited=?15, status=?16, \
              reason=?17, sent_msg_id=?18, decided_at=?19, created_at=?20, writes=?21, \
-             root_msg_id=?22 WHERE id=?1",
+             root_msg_id=?22, pr_action=?23 WHERE id=?1",
             params![
                 item.id,
                 item.run_id,
@@ -297,6 +327,7 @@ impl AvatarStore {
                 item.created_at,
                 serde_json::to_string(&item.writes).unwrap_or_else(|_| "[]".into()),
                 item.root_msg_id,
+                item.pr_action.as_ref().and_then(|a| serde_json::to_string(a).ok()),
             ],
         )
         .map_err(db_err)?;

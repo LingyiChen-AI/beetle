@@ -260,6 +260,13 @@ pub async fn avatar_send(state: State<'_, AvatarState>, id: String, text: String
     service.send_item(&id, &text).await
 }
 
+/// 「合并并回复」：合并审查准入的 PR，成功后发出回复（`text` 为空时只合并）。
+#[tauri::command]
+pub async fn avatar_merge(state: State<'_, AvatarState>, id: String, text: String) -> Result<AvatarItem, String> {
+    let service = state.service()?;
+    service.merge_item(&id, &text).await
+}
+
 #[tauri::command]
 pub async fn avatar_ignore(state: State<'_, AvatarState>, id: String) -> Result<(), String> {
     let service = state.service()?;
@@ -323,6 +330,12 @@ pub async fn avatar_check_identity() -> Result<(String, Vec<String>), String> {
         Ok((name, missing))
     })
     .await
+}
+
+/// 发送人的姓名和头像（分身页面显示用，进程内缓存）。
+#[tauri::command]
+pub async fn avatar_user_profile(id: String) -> Result<super::lark::UserProfile, String> {
+    blocking(move || super::lark::user_profile(&id)).await
 }
 
 #[cfg(test)]

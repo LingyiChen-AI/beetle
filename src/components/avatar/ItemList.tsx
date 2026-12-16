@@ -2,7 +2,7 @@
 import { Clock, PenLine, ShieldAlert } from "lucide-react";
 import type { AvatarCategory, AvatarItem } from "../../api";
 import { relTime } from "../../format";
-import { CatChip, Initial, isLockedCat, sourceOf, StatusChip, TABS, fmtWait, type AvatarTab } from "./shared";
+import { CatChip, isLockedCat, SenderAvatar, SenderName, sourceOf, StatusChip, TABS, fmtWait, type AvatarTab } from "./shared";
 
 const EMPTY_TEXT: Record<AvatarTab, string> = {
   pending: "没有要你确认的消息",
@@ -60,10 +60,12 @@ export default function ItemList({
               aria-current={it.id === selected ? "true" : undefined}
               onClick={() => onSelect(it.id)}
             >
-              <Initial name={it.sender_name} />
+              <SenderAvatar item={it} />
               <span className="av-it-b">
                 <span className="av-l1">
-                  <span className="nm">{it.sender_name}</span>
+                  <span className="nm">
+                    <SenderName item={it} />
+                  </span>
                   {it.status === "pending" && isLockedCat(it.category, cats) && (
                     <span className="chip c-err av-chip-xs">
                       <ShieldAlert />

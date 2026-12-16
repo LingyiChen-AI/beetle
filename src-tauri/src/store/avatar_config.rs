@@ -119,6 +119,27 @@ pub struct AvatarAbilities {
     pub git_credentials: Vec<GitCredential>,
 }
 
+/// 一项自动化的档位：关（不介入）/ 要确认（进待确认，主人点了才执行）/ 自动（直接执行）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoLevel {
+    Off,
+    #[default]
+    Confirm,
+    Auto,
+}
+
+/// 分身的自动化开关。默认都是「要确认」。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarAutomations {
+    /// 有人请你审核 / 合并 PR，且审查准入时：合并 PR 并回复。
+    #[serde(default)]
+    pub merge_pr: AutoLevel,
+    /// 有人请你审核 / 合并 PR，但还没审查（或审的不是最新提交）时：回复对方先提审。
+    #[serde(default)]
+    pub ask_review: AutoLevel,
+}
+
 fn default_bot() -> Bot {
     Bot::new_default(AVATAR_BOT_ID, "分身", "")
 }
@@ -160,6 +181,8 @@ pub struct AvatarConfig {
     /// 自动回复所需的最低置信度。
     #[serde(default = "default_min_confidence")]
     pub min_confidence: f32,
+    #[serde(default)]
+    pub automations: AvatarAutomations,
 }
 
 fn cat(key: &str, name: &str, desc: &str, auto: bool, locked: bool) -> AvatarCategory {
@@ -207,6 +230,7 @@ impl AvatarConfig {
             categories: default_categories(),
             hard_keywords: default_hard_keywords(),
             min_confidence: default_min_confidence(),
+            automations: AvatarAutomations::default(),
         }
     }
 }
@@ -273,5 +297,10 @@ mod tests {
         assert_eq!(p.min_confidence, 0.8);
         assert!(p.watch_p2p);
         assert_eq!(p.categories.len(), 6);
+        // 老配置没有自动化：两项都是「要确认」
+        assert_eq!(p.automations.merge_pr, AutoLevel::Confirm);
+        assert_eq!(p.automations.ask_review, AutoLevel::Confirm);
+        let a: AvatarAutomations = serde_json::from_str(r#"{"merge_pr":"auto","ask_review":"off"}"#).unwrap();
+        assert_eq!((a.merge_pr, a.ask_review), (AutoLevel::Auto, AutoLevel::Off));
     }
 }

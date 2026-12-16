@@ -15,6 +15,9 @@ pub struct AiResult {
     pub reply: String,
     #[serde(default)]
     pub writes: Vec<String>,
+    /// 对方是不是在请主人审核 / 合并 PR（消息里的 PR 链接由客户端识别）。
+    #[serde(default)]
+    pub pr_request: bool,
 }
 
 /// 最后一个 ```json 代码块（标记大小写不敏感）。外层 None = 没有代码块；

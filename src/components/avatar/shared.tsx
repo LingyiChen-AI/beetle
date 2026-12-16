@@ -1,6 +1,6 @@
 // 分身页面几个组件共用的小工具：分类标签、状态标签、头像首字、标签页归属、时长格式化。
 import { useEffect, useState } from "react";
-import type { AvatarCategory, AvatarItem, ItemStatus, StepRecord } from "../../api";
+import { avatarUserProfile, type AvatarCategory, type AvatarItem, type ItemStatus, type StepRecord, type UserProfile } from "../../api";
 
 export type AvatarTab = "pending" | "running" | "done" | "ignored";
 
@@ -74,9 +74,57 @@ export function StatusChip({ item }: { item: AvatarItem }) {
   }
 }
 
-/** 头像底色：按名字固定取一种语义色，同一个人每次颜色一样。 */
+/** 发送人资料查询结果，按 id 缓存整个会话（失败记 null，不反复查）。 */
+const profiles = new Map<string, Promise<UserProfile | null>>();
+function loadProfile(id: string): Promise<UserProfile | null> {
+  let p = profiles.get(id);
+  if (!p) {
+    p = avatarUserProfile(id).catch(() => null);
+    profiles.set(id, p);
+  }
+  return p;
+}
+
+/** 发送人的显示名和头像：记录里的名字 → 飞书查到的名字 → 私聊会话名；头像取飞书头像。 */
+export function useSender(it: Pick<AvatarItem, "sender_union_id" | "sender_name" | "chat_type" | "chat_name">) {
+  const [p, setP] = useState<UserProfile | null>(null);
+  const id = it.sender_union_id;
+  useEffect(() => {
+    setP(null);
+    if (!id) return;
+    let alive = true;
+    void loadProfile(id).then((x) => {
+      if (alive) setP(x);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+  const name = it.sender_name || p?.name || (it.chat_type === "p2p" ? it.chat_name : "") || "";
+  return { name, avatar: p?.avatar ?? "" };
+}
+
+type SenderFields = Pick<AvatarItem, "sender_union_id" | "sender_name" | "chat_type" | "chat_name">;
+
+/** 发送人头像（飞书头像，没有就显示名字首字）。 */
+export function SenderAvatar({ item, small }: { item: SenderFields; small?: boolean }) {
+  const s = useSender(item);
+  return <Initial name={s.name} src={s.avatar} small={small} />;
+}
+
+/** 发送人名字。 */
+export function SenderName({ item }: { item: SenderFields }) {
+  return <>{useSender(item).name}</>;
+}
+
+/** 头像底色：按名字固定取一种语义色，同一个人每次颜色一样。有飞书头像时显示头像，加载失败退回首字。 */
 const AV_TONES = ["info", "warning", "success", "accent", "danger"] as const;
-export function Initial({ name, small }: { name: string; small?: boolean }) {
+export function Initial({ name, small, src }: { name: string; small?: boolean; src?: string }) {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => setBroken(false), [src]);
+  if (src && !broken) {
+    return <img className={`av-ini av-img ${small ? "sm" : ""}`} src={src} alt="" aria-hidden onError={() => setBroken(true)} />;
+  }
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const tone = AV_TONES[h % AV_TONES.length];

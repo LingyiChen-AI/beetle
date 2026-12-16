@@ -93,6 +93,18 @@ pub fn quiet_env(cmd: &mut std::process::Command, program: &Path) {
     if is_agy(program) {
         cmd.env(AGY_NO_UPDATE_ENV.0, AGY_NO_UPDATE_ENV.1);
     }
+    if is_ocr(program) {
+        cmd.env(OCR_NO_UPDATE_ENV.0, OCR_NO_UPDATE_ENV.1);
+    }
+}
+
+/// ocr（open-code-review）每次运行时，距上次检查超过 18 分钟就在后台 `npm i -g` 重装自己。
+/// npm 重装会先删掉 `ocr.cmd` 再重建：这期间环境检查报「没有找到 ocr 命令」，重装被打断时命令就一直没了。
+/// 客户端拉起的 ocr（环境检查、机器人运行）一律关掉自动更新；需要升级时走环境检查里的「升级」。
+pub const OCR_NO_UPDATE_ENV: (&str, &str) = ("OCR_NO_UPDATE", "1");
+
+pub fn is_ocr(program: &Path) -> bool {
+    program.file_stem().is_some_and(|n| n.eq_ignore_ascii_case("ocr"))
 }
 
 /// 运行 `program --version`（隐藏窗口，10 秒超时），返回输出的第一行。
@@ -122,6 +134,19 @@ pub fn version(program: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ocr_runs_without_self_update() {
+        let env_of = |p: &str| {
+            let mut cmd = std::process::Command::new(p);
+            quiet_env(&mut cmd, Path::new(p));
+            cmd.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string()))).collect::<Vec<_>>()
+        };
+        let want = (OCR_NO_UPDATE_ENV.0.to_string(), Some(OCR_NO_UPDATE_ENV.1.to_string()));
+        assert!(env_of(r"C:\n\ocr.cmd").contains(&want));
+        assert!(env_of("/usr/local/bin/ocr").contains(&want));
+        assert!(!env_of(r"C:\n\git.exe").contains(&want));
+    }
 
     #[test]
     fn locate_skips_windowsapps_python_stub() {

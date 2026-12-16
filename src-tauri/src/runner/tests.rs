@@ -60,6 +60,7 @@ fn input(engine: Engine) -> RunInput {
         time: "2026-11-19 10:00".into(),
         pr_url: None,
         followup: None,
+        extra: None,
     };
     RunInput {
         run_id: uuid::Uuid::new_v4().to_string(),

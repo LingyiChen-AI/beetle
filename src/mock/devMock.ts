@@ -725,6 +725,16 @@ const avatarItems: AvatarItem[] = [
     reason: "「需求 / 排期」设的是要确认",
   }),
   mkItem({
+    id: "p", sender_name: "吴九", msg_text: "[fix(erp): 移除店名校验 · Pull Request !84](https://gitee.com/example/demo-service/pulls/84) 审核通过一下", status: "pending",
+    received_at: at("09:40"), created_at: at("09:40"), category: "release", confidence: 0.9, run_id: "av-r-p",
+    conclusion: "审查已准入，点「合并并回复」就合。",
+    draft: "合了哈", reason: "审查已准入，等你点「合并并回复」",
+    pr_action: {
+      url: "https://gitee.com/example/demo-service/pulls/84", label: "demo-service !84", head_sha: "abc123", kind: "merge",
+      note: "demo-service !84：最新提交已审查，没有高 / 中问题，可以合并",
+    },
+  }),
+  mkItem({
     id: "d", sender_name: "孙七", msg_text: "@李明 拼多多客户端打包好了吗", status: "processing", chat_type: "group",
     chat_id: "oc_b2c3d4e5f6071829", chat_name: "FreeClaw 产研群", root_msg_id: "om_demo_d",
     received_at: at("10:40"), created_at: at("10:40"), run_id: "av-r-d",
@@ -864,6 +874,18 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
         }),
       );
     }
+    case "avatar_merge": {
+      const it = avatarItems.find((x) => x.id === a.id);
+      if (!it?.pr_action || it.pr_action.kind !== "merge") throw "这条不是待合并的 PR";
+      const text = a.text as string;
+      return delay(
+        avatarUpdate(a.id as string, {
+          status: "sent", final_text: text, edited: text !== it.draft, decided_at: Date.now(), sent_msg_id: `om_mock_${Date.now()}`,
+          pr_action: { ...it.pr_action, kind: "merged", note: `已合并 ${it.pr_action.label}` },
+          writes: [...it.writes, `合并了 PR ${it.pr_action.label}`],
+        }),
+      );
+    }
     case "avatar_ignore":
       avatarUpdate(a.id as string, { status: "ignored", reason: "你选择忽略", decided_at: Date.now() });
       return delay(undefined);
@@ -887,6 +909,9 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       return delay([] as string[]);
     case "avatar_check_identity":
       return delay(["李明", []] as [string, string[]]);
+    case "avatar_user_profile":
+      // 开发版没有真实头像：只给名字，界面显示首字
+      return delay({ name: "", avatar: "" });
     case "list_bots":
       return delay(new URLSearchParams(window.location.hash.replace(/^#/, "")).has("empty") ? [] : botViews());
     case "start_bot": {

@@ -167,6 +167,19 @@ describe("分身设置", () => {
     expect(screen.getByLabelText("环境变量名")).toHaveValue("GITEE_TOKEN");
   });
 
+  test("automations default to confirm and save chosen level", async () => {
+    renderSettings(config());
+    const row = screen.getByTestId("avatar-auto-merge_pr");
+    expect(within(row).getByRole("radio", { name: "要确认" })).toHaveAttribute("aria-checked", "true");
+    expect(within(screen.getByTestId("avatar-auto-ask_review")).getByRole("radio", { name: "要确认" })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(within(row).getByRole("radio", { name: "自动" }));
+    await userEvent.click(within(screen.getByTestId("avatar-auto-ask_review")).getByRole("radio", { name: "关" }));
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(callsOf("avatar_save_config")).toHaveLength(1));
+    const { cfg } = callsOf("avatar_save_config")[0] as { cfg: AvatarConfig };
+    expect(cfg.automations).toEqual({ merge_pr: "auto", ask_review: "off" });
+  });
+
   test("env credential shows check result", async () => {
     setHandlers({ ...baseHandlers, avatar_check_creds: () => ["Gitee 凭据：环境变量 GITEE_TOKEN 不存在"] });
     renderSettings(config({ code_mr: true }));

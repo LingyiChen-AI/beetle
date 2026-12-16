@@ -164,6 +164,8 @@ pub fn run() {
             avatar::commands::avatar_save_git_key,
             avatar::commands::avatar_check_creds,
             avatar::commands::avatar_check_identity,
+            avatar::commands::avatar_user_profile,
+            avatar::commands::avatar_merge,
         ])
         .setup(|app| {
             use tauri::Manager;
@@ -194,6 +196,7 @@ pub fn run() {
                         transport: deps.transport.clone(),
                         events: events.clone(),
                         clock: std::sync::Arc::new(avatar::commands::now_ms),
+                        pr_api: avatar::pr_merge::production(),
                     });
                     Ok((avatar_service, avatar_store))
                 }

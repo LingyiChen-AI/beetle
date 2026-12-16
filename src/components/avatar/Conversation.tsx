@@ -1,12 +1,20 @@
 // 分身页中栏：原消息气泡 → AI 处理过程 → 草稿气泡（待确认）或已发出的气泡。
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CircleAlert, Clock, ExternalLink, PenLine, Send, Zap } from "lucide-react";
+import { CircleAlert, Clock, ExternalLink, GitMerge, PenLine, Send, Zap } from "lucide-react";
 import type { AvatarCategory, AvatarItem, StepRecord } from "../../api";
 import { hm } from "../../format";
 import { Checkbox } from "../ui";
 import ProcessTimeline from "./ProcessTimeline";
-import { CatChip, catName, Initial, isLockedCat, processSpan, sourceOf, StatusChip } from "./shared";
+import { CatChip, catName, isLockedCat, processSpan, SenderAvatar, SenderName, sourceOf, StatusChip } from "./shared";
+
+const PR_KIND: Record<string, string> = {
+  merge: "审查已准入，等你合并",
+  merged: "已合并",
+  ask_review: "还没审查",
+  blocked: "审查没过",
+  note: "PR 情况",
+};
 
 export default function Conversation({
   item,
@@ -16,6 +24,7 @@ export default function Conversation({
   skill,
   busy,
   onSend,
+  onMerge,
   onIgnore,
   onSelfReply,
   onToggleAuto,
@@ -27,6 +36,8 @@ export default function Conversation({
   skill: string;
   busy: boolean;
   onSend: (text: string) => void;
+  /** 合并审查准入的 PR 并发出回复 */
+  onMerge: (text: string) => void;
   onIgnore: () => void;
   onSelfReply: () => void;
   onToggleAuto: (key: string, auto: boolean) => void;
@@ -47,13 +58,18 @@ export default function Conversation({
   const editable = item.status === "pending" || item.status === "failed" || unsent;
   const sent = item.status === "auto_sent" || item.status === "sent" || readbackMismatch;
   const auto = item.status === "auto_sent";
+  const pr = item.pr_action ?? null;
+  // 审查准入、等你点合并
+  const canMerge = editable && item.status === "pending" && pr?.kind === "merge";
 
   return (
     <div className="av-chat">
       <div className="av-chat-h">
-        <Initial name={item.sender_name} small />
+        <SenderAvatar item={item} small />
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 600 }}>{item.sender_name}</div>
+          <div style={{ fontWeight: 600 }}>
+            <SenderName item={item} />
+          </div>
           <div className="av-dim" style={{ fontSize: 11.5 }}>
             {sourceOf(item)}
           </div>
@@ -72,10 +88,10 @@ export default function Conversation({
       </div>
       <div className="av-msgs scroll">
         <div className="av-m">
-          <Initial name={item.sender_name} small />
+          <SenderAvatar item={item} small />
           <div style={{ minWidth: 0 }}>
             <div className="av-meta">
-              {item.sender_name} · {hm(item.received_at)}
+              <SenderName item={item} /> · {hm(item.received_at)}
             </div>
             <div className="av-bub" data-testid="avatar-incoming">
               {item.msg_text}
@@ -90,6 +106,20 @@ export default function Conversation({
             {item.status === "failed" || unsent ? <CircleAlert /> : <Clock />}
             {item.reason ||
               (item.status === "ignored" ? "已忽略，没有回复" : item.status === "self_replied" ? "你自己回了" : unsent ? "发送失败，没有发出去" : "处理失败")}
+          </div>
+        )}
+
+        {pr && (
+          <div className={`av-sys ${pr.kind === "blocked" ? "bad" : ""}`} data-testid="avatar-pr">
+            <GitMerge />
+            <span>
+              <button type="button" className="av-link tr" onClick={() => void openUrl(pr.url).catch(() => {})}>
+                {pr.label}
+              </button>
+              {" · "}
+              {PR_KIND[pr.kind]}
+              {pr.note ? `：${pr.note}` : ""}
+            </span>
           </div>
         )}
 
@@ -113,10 +143,21 @@ export default function Conversation({
               <button type="button" className="btn btn-sm tr" disabled={busy} onClick={onSelfReply}>
                 我自己回
               </button>
-              <button type="button" className="btn btn-sm btn-pri tr" disabled={busy || !text.trim()} onClick={() => onSend(text)}>
+              <button
+                type="button"
+                className={`btn btn-sm tr ${canMerge ? "" : "btn-pri"}`}
+                disabled={busy || !text.trim()}
+                onClick={() => onSend(text)}
+              >
                 <Send />
-                以我的名义发送
+                {canMerge ? "只发回复" : "以我的名义发送"}
               </button>
+              {canMerge && (
+                <button type="button" className="btn btn-sm btn-pri tr" disabled={busy} onClick={() => onMerge(text)}>
+                  <GitMerge />
+                  合并并回复
+                </button>
+              )}
             </div>
           </div>
         )}

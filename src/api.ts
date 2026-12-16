@@ -942,6 +942,24 @@ export interface AvatarConfig {
   categories: AvatarCategory[];
   hard_keywords: string[];
   min_confidence: number;
+  /** 自动化开关（老配置没有时按「要确认」处理） */
+  automations?: AvatarAutomations;
+}
+/** 自动化档位：关 / 要确认 / 自动 */
+export type AutoLevel = "off" | "confirm" | "auto";
+export interface AvatarAutomations {
+  /** 审查准入后合并 PR */
+  merge_pr: AutoLevel;
+  /** 没审查时回复先提审 */
+  ask_review: AutoLevel;
+}
+/** 事项上挂的 PR 自动化。kind：merge 等你合并 / merged 已合并 / ask_review 回复先提审 / blocked 审查没过 / note 其它情况 */
+export interface PrAction {
+  url: string;
+  label: string;
+  head_sha: string;
+  kind: "merge" | "merged" | "ask_review" | "blocked" | "note";
+  note: string;
 }
 export interface AvatarItem {
   id: string;
@@ -968,6 +986,7 @@ export interface AvatarItem {
   created_at: number;
   writes: string[];
   root_msg_id: string;
+  pr_action?: PrAction | null;
 }
 export interface AvatarStats {
   pending: number;
@@ -1000,6 +1019,8 @@ export const avatarList = (tab: string, before?: number | null) =>
   invoke<AvatarItem[]>("avatar_list", { tab, before: before ?? null });
 export const avatarGet = (id: string) => invoke<[AvatarItem, StepRecord[]] | null>("avatar_get", { id });
 export const avatarSend = (id: string, text: string) => invoke<AvatarItem>("avatar_send", { id, text });
+/** 合并审查准入的 PR，成功后发出回复（text 为空只合并）。 */
+export const avatarMerge = (id: string, text: string) => invoke<AvatarItem>("avatar_merge", { id, text });
 export const avatarIgnore = (id: string) => invoke<void>("avatar_ignore", { id });
 export const avatarSelfReply = (id: string) => invoke<void>("avatar_self_reply", { id });
 export const avatarSetCategoryAuto = (key: string, auto: boolean) =>
@@ -1010,6 +1031,12 @@ export const avatarSaveGitKey = (platform: GitPlatform, host: string, key: strin
 export const avatarCheckCreds = () => invoke<string[]>("avatar_check_creds");
 /** 返回 [姓名, 缺的权限]。 */
 export const avatarCheckIdentity = () => invoke<[string, string[]]>("avatar_check_identity");
+/** 发送人姓名和头像（avatar 为 72 像素头像地址，查不到为空）。 */
+export interface UserProfile {
+  name: string;
+  avatar: string;
+}
+export const avatarUserProfile = (id: string) => invoke<UserProfile>("avatar_user_profile", { id });
 
 export const onAvatarItem = (cb: (item: AvatarItem) => void): Promise<UnlistenFn> =>
   listen<AvatarItem>("avatar-item-updated", (e) => cb(e.payload));

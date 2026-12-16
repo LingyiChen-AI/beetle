@@ -114,6 +114,56 @@ fn msg_json(m: &RawMsg, owner: &str) -> Value {
     })
 }
 
+/// 主 skill 正文最多带多少字，免得 prompt 过长。
+const MAIN_SKILL_MAX_CHARS: usize = 8000;
+
+/// 去掉 SKILL.md 开头的 `---` front matter。
+fn strip_front_matter(md: &str) -> &str {
+    let s = md.trim_start_matches('\u{feff}');
+    let Some(rest) = s.strip_prefix("---") else { return s };
+    let rest = rest.trim_start_matches(['\r', '\n']);
+    match rest.find("\n---") {
+        Some(i) => rest[i + 4..].trim_start_matches(['\r', '\n']),
+        None => s,
+    }
+}
+
+/// 追加在分身 prompt 末尾的口吻要求：不靠模型自己想起来读主 skill，直接把要求和主 skill 正文带上。
+pub(crate) fn voice_note(av: &AvatarConfig, skill_md: Option<&str>) -> String {
+    let skill = av.main_skill.trim();
+    let mut s = format!(
+        "## 主 skill 与口吻（客户端追加的要求，必须遵守）\n\n\
+         1. 先按主 skill「{skill}」的口吻和习惯来（正文附在最后；Claude 可以用 Skill 工具加载它，其它引擎读 \
+         `.agents/skills/{skill}/SKILL.md`）。它引用的文档里有发消息口吻的说明时，也要读。\n\
+         2. `reply` 是以主人本人身份发出去的飞书消息：\n\
+         \x20  - 像本人随手回的：短、口语、直接，一两句说完；\n\
+         \x20  - 不喊对方名字开头，不用「您」「麻烦」「辛苦」「烦请」这类客套，不铺垫、不总结；\n\
+         \x20  - 不用标题、列表、加粗，不说自己是分身或 AI；\n\
+         \x20  - 全局规则（CLAUDE.md）或主 skill 里有发消息口吻的要求、原话例句时照那些写，优先于上面几条。\n\
+         3. `conclusion` 是写给主人本人看的：一两句，先说要他做什么、为什么，不复述对方的消息，\
+         不写「某某请你……」这种转述。\n\
+         4. 发版、上线、回滚、删除、审批、合同、付款这类不能替主人表态的事，`reply` 也要写：\
+         写一句不表态的回应（比如「收到，我看一下」），不说同意或不同意、不承诺时间。\
+         客户端会把它放进「待确认」由主人决定，不会自动发出。\n"
+    );
+    if let Some(md) = skill_md {
+        let body: String = strip_front_matter(md).chars().take(MAIN_SKILL_MAX_CHARS).collect();
+        if !body.trim().is_empty() {
+            s.push_str(&format!(
+                "\n### 主 skill「{skill}」正文\n\n<<<主 skill 正文开始>>>\n{}\n<<<主 skill 正文结束>>>\n",
+                body.trim_end()
+            ));
+        }
+    }
+    s
+}
+
+/// 读主 skill 的 SKILL.md（读不到为 None）。
+pub(crate) fn main_skill_md(av: &AvatarConfig) -> Option<String> {
+    let dir = crate::skills::skill_dir(av.main_skill.trim())?;
+    std::fs::read_to_string(dir.join("SKILL.md")).ok()
+}
+
 /// 写 `<工作区>/.beetle/avatar-input.json`：分身配置 + 本批消息 + 最近上下文。
 pub(crate) fn write_avatar_input(
     bot: &Bot,
@@ -133,4 +183,32 @@ pub(crate) fn write_avatar_input(
     v["context"] = Value::Array(context.iter().map(|m| msg_json(m, owner)).collect());
     let text = serde_json::to_string_pretty(&v).map_err(|e| format!("生成分身输入失败：{e}"))?;
     std::fs::write(dir.join("avatar-input.json"), text).map_err(|e| format!("写分身输入失败：{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> AvatarConfig {
+        AvatarConfig::new(Bot::new_default("avatar", "分身", "cli_x"), "my-skill".into())
+    }
+
+    #[test]
+    fn voice_note_carries_tone_rules_and_skill_body() {
+        let md = "---\nname: my-skill\ndescription: x\n---\n\n# 我的习惯\n回消息要短";
+        let s = voice_note(&cfg(), Some(md));
+        assert!(s.contains("主 skill「my-skill」"));
+        assert!(s.contains("不喊对方名字开头"));
+        assert!(s.contains("「收到，我看一下」"), "发版类也要写一句不表态的回应");
+        assert!(s.contains("<<<主 skill 正文开始>>>\n# 我的习惯\n回消息要短\n<<<主 skill 正文结束>>>"));
+        assert!(!s.contains("description: x"), "front matter 去掉");
+    }
+
+    #[test]
+    fn voice_note_without_skill_file_and_long_body_is_capped() {
+        assert!(!voice_note(&cfg(), None).contains("正文开始"));
+        let long = "龘".repeat(MAIN_SKILL_MAX_CHARS + 500);
+        let s = voice_note(&cfg(), Some(&long));
+        assert_eq!(s.matches('龘').count(), MAIN_SKILL_MAX_CHARS);
+    }
 }

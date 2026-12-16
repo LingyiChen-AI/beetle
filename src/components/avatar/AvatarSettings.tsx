@@ -12,6 +12,8 @@ import {
   larkUsers,
   listLocalSkills,
   listSkills,
+  type AutoLevel,
+  type AvatarAutomations,
   type AvatarCategory,
   type AvatarConfig,
   type AvatarGroup,
@@ -379,7 +381,7 @@ export function WatchFields({ value, onChange, wizard }: { value: Watch; onChang
         </span>
       </div>
       <div className="av-fl">
-        <span className="lb">盯的群</span>
+        <span className="lb">只盯这些群</span>
         <span className="vv" data-testid="avatar-groups">
           {value.groups.map((g) => (
             <span key={g.chat_id} className="chip" title={g.chat_id}>
@@ -478,6 +480,17 @@ const SETTING_MODES = [
   { value: "off" as const, title: "关闭", desc: "不看消息、不处理。" },
   { value: "assist" as const, title: "辅助（半自动）", desc: "处理完先给你看，你改完点发送。下面设成「自动发」的类型直接发。" },
   { value: "auto" as const, title: "托管", desc: "全部直接以你的名义发出。只有下面的「一律等你确认」规则还会拦。" },
+];
+
+const DEFAULT_AUTOMATIONS: AvatarAutomations = { merge_pr: "confirm", ask_review: "confirm" };
+const AUTOMATIONS: { key: keyof AvatarAutomations; name: string; desc: string }[] = [
+  { key: "merge_pr", name: "审查准入后合并 PR", desc: "审查通过的 PR 用你的令牌合并，再回复对方已合并。" },
+  { key: "ask_review", name: "没审查时回复先提审", desc: "还没审查，或审的不是最新提交：回复对方先走一下代码审查。" },
+];
+const AUTO_LEVELS = [
+  { value: "off", label: "关" },
+  { value: "confirm", label: "要确认" },
+  { value: "auto", label: "自动" },
 ];
 
 // ───────────── 共用：飞书身份检查 ─────────────
@@ -781,7 +794,7 @@ export default function AvatarSettings({
             />
           </Section>
 
-          <Section title="盯哪些消息" hint="私聊靠定时查（有人在聊时 15 秒一次，平时 2 分钟一次）；群消息由分身机器人实时收到。">
+          <Section title="盯哪些消息" hint="私聊靠定时查（有人在聊时 15 秒一次，平时 2 分钟一次）；群消息由分身机器人实时收到，机器人要在群里，并且有飞书的「获取群组中所有消息」权限，没有这个权限只收得到直接 @机器人 的消息。下面不加群就是机器人所在的所有群。">
             <WatchFields value={draft} onChange={set} />
           </Section>
 
@@ -888,6 +901,46 @@ export default function AvatarSettings({
                   }
                 }}
               />
+            </div>
+          </Section>
+
+          <Section
+            title="自动化"
+            hint="有人请你审核 / 合并 Gitee 上的 PR 时，分身按代码审查机器人的结果处理。「要确认」放进待确认等你点；「自动」直接执行，发版类消息也照样执行。"
+            full
+            testId="avatar-automations"
+          >
+            <div className="t-scroll">
+              <table className="t">
+                <thead>
+                  <tr>
+                    <th style={{ width: 200 }}>自动化</th>
+                    <th>做什么</th>
+                    <th style={{ width: 230 }}>档位</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {AUTOMATIONS.map((a) => (
+                    <tr key={a.key} data-testid={`avatar-auto-${a.key}`}>
+                      <td>
+                        <span className="chip">{a.name}</span>
+                      </td>
+                      <td className="av-muted">{a.desc}</td>
+                      <td>
+                        <Segmented
+                          ariaLabel={`「${a.name}」档位`}
+                          value={(draft.automations ?? DEFAULT_AUTOMATIONS)[a.key]}
+                          options={AUTO_LEVELS}
+                          onChange={(v) => set({ automations: { ...(draft.automations ?? DEFAULT_AUTOMATIONS), [a.key]: v as AutoLevel } })}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="av-muted" style={{ fontSize: 12, marginTop: 10 }}>
+              准入：代码审查机器人审过 PR 的最新提交，并且没有未解决的高、中问题。合并用你电脑上的 GITEE_TOKEN 环境变量（PR 所在仓库在「项目」里配了别的令牌变量时用那个）；合并前会再核对一次最新提交没变。
             </div>
           </Section>
 

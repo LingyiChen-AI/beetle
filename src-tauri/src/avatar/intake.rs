@@ -47,7 +47,8 @@ pub fn relevant(
     if m.chat_type == "p2p" {
         return if cfg.watch_p2p { Ok(()) } else { Err("p2p_off") };
     }
-    if !cfg.groups.iter().any(|g| g.chat_id == m.chat_id) {
+    // 没选群 = 所有群里 @我 的都处理；选了群就只处理这些群
+    if !cfg.groups.is_empty() && !cfg.groups.iter().any(|g| g.chat_id == m.chat_id) {
         return Err("group_not_watched");
     }
     // 关了「群里 @我 / 回复我」就不处理任何群消息

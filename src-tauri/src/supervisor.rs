@@ -929,6 +929,7 @@ impl Inner {
             time: format_time(msg.create_time_ms),
             pr_url: job.pr.as_ref().map(PrRef::url),
             followup: None,
+            extra: None,
         };
         let input = RunInput {
             run_id: job.run_id.clone(),

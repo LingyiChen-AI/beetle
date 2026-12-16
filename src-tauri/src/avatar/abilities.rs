@@ -261,7 +261,7 @@ pub fn avatar_input_json(cfg: &AvatarConfig) -> Value {
         "main_skill": cfg.main_skill,
         "categories": categories,
         "abilities": abilities_text(&cfg.abilities),
-        "output_contract": "回复最后输出一个 json 代码块，字段：category（类型 key）、confidence（0 到 1 的置信度）、conclusion（给主人看的结论）、reply（准备回给对方的话，不该回时为空字符串）、writes（做过的每一个写操作，一句话说明，没有就是空数组）。",
+        "output_contract": "回复最后输出一个 json 代码块，字段：category（类型 key）、confidence（0 到 1 的置信度）、conclusion（给主人看的结论）、reply（准备回给对方的话，不该回时为空字符串）、writes（做过的每一个写操作，一句话说明，没有就是空数组）、pr_request（对方是不是在请主人审核 / 合并 PR）。",
     })
 }
 

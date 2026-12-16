@@ -6,5 +6,6 @@ pub mod decide;
 pub mod intake;
 pub mod lark;
 pub mod poller;
+pub mod pr_merge;
 pub mod service;
 pub mod service_prep;

@@ -458,14 +458,19 @@ def row_for(cfg, vals, given, notes, meegle_cfg=None):
     return row
 
 
+SEARCH_KEYWORD_MAX = 50
+
+
 def find_same(cfg, tb, title, runner):
     """查重：标题列里完全同名的记录 → (record_id, 当前出现次数)。"""
     tcol = next((c for c in cfg.get("columns") or [] if c.get("source") == "report.title"), None)
     if not tcol:
         return None
     ccol = next((c for c in cfg.get("columns") or [] if c.get("source") == "dedup.count"), None)
+    # 搜索接口的关键词最多 50 个字（超了报 800010701），长标题只拿前 50 个字搜，下面再按全文精确比对
+    keyword = title.strip()[:SEARCH_KEYWORD_MAX]
     args = ["base", "+record-search", "--as", "user", "--base-token", tb["base_token"], "--table-id", tb["table_id"],
-            "--keyword", title, "--search-field", tcol["field_name"], "--field-id", tcol["field_name"], "--limit", "20", "--format", "json"]
+            "--keyword", keyword,"--search-field", tcol["field_name"], "--field-id", tcol["field_name"], "--limit", "20", "--format", "json"]
     if ccol:
         args += ["--field-id", ccol["field_name"]]
     d = _call(runner, args, "查同名记录")

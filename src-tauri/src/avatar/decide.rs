@@ -91,6 +91,7 @@ mod tests {
             conclusion: "c".into(),
             reply: "收到".into(),
             writes: vec![],
+            pr_request: false,
         }
     }
 

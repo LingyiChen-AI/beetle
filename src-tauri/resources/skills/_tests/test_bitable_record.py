@@ -176,6 +176,21 @@ def test_dedup_updates_count_and_last_seen_only(tmp_path):
     assert search[search.index("--search-field") + 1] == "问题标题"
 
 
+def test_dedup_long_title_searches_by_first_50_chars(tmp_path):
+    # 搜索接口关键词超过 50 个字报 800010701：只拿前 50 个字搜，再按完整标题比对
+    title = "【用户反馈缺陷】【2.4.3】【其他】旧版语料库入口打开含 order_no 组件的工单详情时直接展示原始 JSON 且右侧处理记录空白"
+    assert len(title) > 50
+    report = REPORT.replace("翻页漏单", title, 1)
+    run(tmp_path, report=report)
+    code, out, err, lark = run(tmp_path, report=report,
+                               lark=FakeLark(same=("rec_old", title, 1), have=[c["field_name"] for c in COLS]))
+    assert code == 0, err
+    search, = lark.of(["base", "+record-search"])
+    assert search[search.index("--keyword") + 1] == title[:50]
+    (row, rid), = lark.writes()
+    assert rid == "rec_old" and row["出现次数"] == 2
+
+
 def test_bad_ai_values_become_notes_not_failures(tmp_path):
     code, out, err, lark = run(tmp_path, ["--field", "优先级=P9", "--field", "处理人=赵六", "--field", "心情=好"])
     assert code == 0, err
