@@ -188,10 +188,65 @@ fn status_err(status: u16, text: &str) -> String {
         401 => "令牌无效或已过期（接口返回 401）".to_string(),
         403 => "令牌没有这个仓库的权限（接口返回 403）".to_string(),
         404 => "找不到这个 PR，或令牌看不到这个仓库（接口返回 404）".to_string(),
-        405 => "PR 现在不能合并（接口返回 405，已试过用你的令牌标审查通过、测试通过，可能有冲突或你不是审查人 / 测试人）".to_string(),
+        405 => "PR 现在不能合并（接口返回 405，已用你的令牌补标审查通过、测试通过并重试了几次，可能有冲突或你不是审查人 / 测试人）".to_string(),
         _ => format!("接口返回 {status}"),
     };
     if msg.is_empty() { base } else { format!("{base}：{msg}") }
+}
+
+/// 合并返回 405 后，每轮补标之间等待的秒数（共 1 + 3 轮）。
+const MERGE_RETRY_WAITS: [u64; 3] = [2, 4, 6];
+
+/// 合并一个 PR。第一次合并返回 405，多半是仓库要求「审查通过 / 测试通过」才能合：主人点了合并就是同意，
+/// 用他的令牌补标这两项再合。补标、重合最多重复 `waits.len() + 1` 轮，轮与轮之间按 `waits` 等待，
+/// 已经标上的项不再重复标。
+///
+/// 为什么要等：同一条消息里有好几个 PR 合进同一个分支时，前一个刚合上，Gitee 要花几秒重新计算后一个能不能合，
+/// 这期间标「审查通过」会被拒（2026-12-17 jev-rpa !96、!97：!97 的审查标记失败、合并 405，过 15 秒再点就成了）。
+/// 最终还失败时，报错里带上补标失败的原因（令牌主人不是审查人 / 测试人时会看到）。
+pub(crate) async fn merge_with_retry<M, MF, S, SF>(mut merge: M, mut mark: S, waits: &[Duration]) -> Result<(), String>
+where
+    M: FnMut() -> MF,
+    MF: std::future::Future<Output = Result<(u16, String), String>>,
+    S: FnMut(&'static str) -> SF,
+    SF: std::future::Future<Output = Result<(), String>>,
+{
+    let (status, text) = merge().await?;
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    if status != 405 {
+        return Err(status_err(status, &text));
+    }
+    let steps = [("review", "审查通过"), ("test", "测试通过")];
+    let mut marked = [false; 2];
+    let mut last = (status, text);
+    let mut mark_errs: Vec<String> = Vec::new();
+    for round in 0..=waits.len() {
+        mark_errs.clear();
+        for (i, (step, name)) in steps.iter().enumerate() {
+            if marked[i] {
+                continue;
+            }
+            match mark(step).await {
+                Ok(()) => marked[i] = true,
+                Err(e) => mark_errs.push(format!("标{name}失败（{e}）")),
+            }
+        }
+        let (status, text) = merge().await?;
+        if (200..300).contains(&status) {
+            return Ok(());
+        }
+        if status != 405 {
+            return Err(status_err(status, &text));
+        }
+        last = (status, text);
+        if let Some(w) = waits.get(round) {
+            tokio::time::sleep(*w).await;
+        }
+    }
+    let base = status_err(last.0, &last.1);
+    if mark_errs.is_empty() { Err(base) } else { Err(format!("{base}；{}", mark_errs.join("，"))) }
 }
 
 /// 查询参数编码（令牌一般只有字母数字，保险起见其余字符都转义）。
@@ -240,27 +295,26 @@ impl PrApi for GiteeApi {
                 let text = resp.text().await.unwrap_or_default();
                 Ok::<_, String>((status, text))
             };
-            let (status, text) = put_merge().await?;
-            if (200..300).contains(&status) {
-                return Ok(());
-            }
-            // 405 多半是仓库要求「审查通过 / 测试通过」才能合：主人点了合并就是同意，用他的令牌把这两项标上再合一次。
-            // 令牌主人不是审查人 / 测试人时这两步会失败，忽略，以第二次合并的结果为准。
-            if status == 405 {
-                for step in ["review", "test"] {
-                    let _ = client
-                        .post(format!("{}/{step}", api_url(&pr)))
-                        .json(&serde_json::json!({ "access_token": token, "force": false }))
-                        .send()
-                        .await;
-                }
-                let (status, text) = put_merge().await?;
+            let mark = |step: &'static str| {
+                let url = format!("{}/{step}", api_url(&pr));
+                let (client, token) = (&client, &token);
+                async move {
+                let resp = client
+                    .post(url)
+                    .json(&serde_json::json!({ "access_token": token, "force": false }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("网络错误：{e}").replace(token.as_str(), "***"))?;
+                let status = resp.status().as_u16();
                 if (200..300).contains(&status) {
-                    return Ok(());
+                    Ok(())
+                } else {
+                    Err(status_err(status, &resp.text().await.unwrap_or_default()))
                 }
-                return Err(status_err(status, &text));
-            }
-            Err(status_err(status, &text))
+                }
+            };
+            let waits = MERGE_RETRY_WAITS.map(Duration::from_secs);
+            merge_with_retry(put_merge, mark, &waits).await
         })
     }
 
@@ -366,5 +420,62 @@ mod tests {
         let both = prompt_note(&[mk(Gate::Stale, true, true), pass]);
         assert!(both.contains("逐个说到"));
         assert!(both.contains("审查的不是最新提交") && both.contains("可以合并"));
+    }
+
+    /// 按脚本回放合并 / 补标的返回值，记下调用顺序。
+    fn script(merges: Vec<u16>, marks: Vec<(&'static str, bool)>) -> (std::rc::Rc<std::cell::RefCell<Vec<String>>>, impl FnMut() -> std::future::Ready<Result<(u16, String), String>>, impl FnMut(&'static str) -> std::future::Ready<Result<(), String>>) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let merges = Rc::new(RefCell::new(std::collections::VecDeque::from(merges)));
+        let marks = Rc::new(RefCell::new(std::collections::VecDeque::from(marks)));
+        let (l1, l2) = (log.clone(), log.clone());
+        let merge = move || {
+            l1.borrow_mut().push("merge".to_string());
+            let s = merges.borrow_mut().pop_front().unwrap_or(405);
+            std::future::ready(Ok((s, r#"{"message":"不能合并"}"#.to_string())))
+        };
+        let mark = move |step: &'static str| {
+            l2.borrow_mut().push(step.to_string());
+            let ok = marks.borrow_mut().pop_front().map(|(s, ok)| { assert_eq!(s, step); ok }).unwrap_or(true);
+            std::future::ready(if ok { Ok(()) } else { Err("接口返回 400：正在检查".to_string()) })
+        };
+        (log, merge, mark)
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap()
+    }
+
+    #[test]
+    fn merge_ok_first_time_marks_nothing() {
+        let (log, merge, mark) = script(vec![200], vec![]);
+        assert!(rt().block_on(merge_with_retry(merge, mark, &[Duration::ZERO; 3])).is_ok());
+        assert_eq!(*log.borrow(), ["merge"]);
+    }
+
+    #[test]
+    fn review_rejected_while_branch_recomputes_then_retries() {
+        // 2026-12-17 !97：前一个 PR 刚合进同一分支，第一轮标审查被拒、合并 405；下一轮只补标审查就合上了
+        let (log, merge, mark) = script(vec![405, 405, 200], vec![("review", false), ("test", true), ("review", true)]);
+        assert!(rt().block_on(merge_with_retry(merge, mark, &[Duration::ZERO; 3])).is_ok());
+        assert_eq!(*log.borrow(), ["merge", "review", "test", "merge", "review", "merge"]);
+    }
+
+    #[test]
+    fn gives_up_after_all_rounds_with_mark_reason() {
+        let (log, merge, mark) = script(vec![405; 10], vec![("review", false), ("test", true), ("review", false), ("review", false), ("review", false)]);
+        let e = rt().block_on(merge_with_retry(merge, mark, &[Duration::ZERO; 3])).unwrap_err();
+        assert!(e.contains("405") && e.contains("标审查通过失败（接口返回 400：正在检查）"), "{e}");
+        assert_eq!(log.borrow().iter().filter(|s| *s == "merge").count(), 5, "首次 + 4 轮");
+        assert_eq!(log.borrow().iter().filter(|s| *s == "test").count(), 1, "标上的不再重复标");
+    }
+
+    #[test]
+    fn non_405_fails_immediately() {
+        let (log, merge, mark) = script(vec![403], vec![]);
+        let e = rt().block_on(merge_with_retry(merge, mark, &[Duration::ZERO; 3])).unwrap_err();
+        assert!(e.contains("403"), "{e}");
+        assert_eq!(*log.borrow(), ["merge"]);
     }
 }
