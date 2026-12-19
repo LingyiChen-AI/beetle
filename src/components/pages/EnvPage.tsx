@@ -39,6 +39,7 @@ const ID_ICON: Record<string, LucideIcon> = {
   claude: Terminal,
   codex: Terminal,
   agy: Terminal,
+  dsh: Terminal,
   node: Hexagon,
   python: FileCode,
   git: GitBranch,

@@ -259,7 +259,7 @@ fn requirements_per_bot_ignore_unused_engine() {
     let cfg = config::AppConfig { bots: vec![claude_bot, codex_bot], ..Default::default() };
     let req = requirements(&cfg, &[skill("pr-review", &["python", "git"])]);
     assert_eq!(req.base, BASE_IDS.to_vec());
-    assert_eq!(req.engines, vec!["claude", "codex", "agy"]);
+    assert_eq!(req.engines, vec!["claude", "codex", "agy", "dsh"]);
     assert!(req.bots["b1"].contains(&"claude") && !req.bots["b1"].contains(&"codex"));
     assert!(req.bots["b1"].contains(&"ocr"));
     assert!(req.bots["b2"].contains(&"codex") && !req.bots["b2"].contains(&"ocr"));
@@ -289,7 +289,7 @@ fn requirements_serialize_for_frontend() {
     let cfg = config::AppConfig { bots: vec![Bot::new_default("b1", "一", "cli_a")], ..Default::default() };
     let v = serde_json::to_value(requirements(&cfg, &[])).unwrap();
     assert_eq!(v["base"][0], "node");
-    assert_eq!(v["engines"], serde_json::json!(["claude", "codex", "agy"]));
+    assert_eq!(v["engines"], serde_json::json!(["claude", "codex", "agy", "dsh"]));
     assert!(v["bots"]["b1"].as_array().unwrap().iter().any(|x| x == "claude"));
 }
 
@@ -659,4 +659,40 @@ fn engine_models_cached_until_ttl_or_refresh() {
     cached_engine_models(&cache, Engine::Codex, false, ttl, empty);
     cached_engine_models(&cache, Engine::Codex, false, ttl, empty);
     assert_eq!(calls.get(), 6, "空列表不缓存，下次再试");
+}
+
+
+#[test]
+fn dsh_login_is_default_provider_has_models() {
+    let _home = crate::test_support::test_home();
+    let out = |default: &str, tencent_models: &str| {
+        format!(
+            "BEETLE_DSH_MODELS {{\"default\":{{\"provider\":\"{default}\",\"model\":\"m\"}},\"providers\":[{{\"id\":\"deepseek-official\",\"models\":[{{\"id\":\"deepseek-flash\"}}]}},{{\"id\":\"tencent-lkeap\",\"models\":[{tencent_models}]}}]}}\n"
+        )
+    };
+    let probe = |stdout: Result<(i32, String), String>| {
+        let mut p = FakeProbe::default().with("dsh", "C:/node/dsh.cmd", "0.2.2-rc.1");
+        p.runs.insert("dsh".into(), stdout);
+        p
+    };
+    let it = items::check("dsh", &probe(Ok((0, out("deepseek-official", "")))));
+    assert_eq!(it.status, Status::Ok, "{}", it.detail);
+    assert_eq!(it.version.as_deref(), Some("0.2.2-rc.1"));
+    assert_eq!(items::check("dsh", &probe(Ok((0, out("tencent-lkeap", ""))))).status, Status::Warn, "腾讯云没设 Key，列不出模型");
+    assert_eq!(items::check("dsh", &probe(Ok((0, out("tencent-lkeap", "{\"id\":\"deepseek-v3.1\"}"))))).status, Status::Ok);
+    assert_eq!(items::check("dsh", &probe(Ok((1, "dsh: 出错".into())))).status, Status::Warn, "看不懂输出：无法确认");
+    assert_eq!(items::check("dsh", &FakeProbe::default()).status, Status::Error, "没装");
+}
+
+
+/// 手动诊断用：真实环境跑 dsh 检查项和模型列表。`cargo test --lib real_dsh_probe -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_dsh_probe() {
+    let t = std::time::Instant::now();
+    let it = items::check("dsh", &SystemProbe);
+    eprintln!("check {:?} {} {:?}", it.status, it.detail, t.elapsed());
+    let t = std::time::Instant::now();
+    let m = crate::commands_ext::fetch_engine_models(crate::store::config::Engine::Dsh);
+    eprintln!("models {:?} {:?}", m, t.elapsed());
 }

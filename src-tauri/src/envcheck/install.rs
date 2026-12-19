@@ -83,6 +83,7 @@ pub fn plan_for(id: &str, kind: ActionKind, os: Os) -> Result<Plan, String> {
         ("agy", ActionKind::Install) => Plan::Manual(
             "Antigravity CLI 没有 npm 包，请从 https://antigravity.google 下载安装（Windows 默认装在 %LOCALAPPDATA%\\agy\\bin），装好后点「重新检测」".into(),
         ),
+        ("dsh", ActionKind::Install) => npm_plan("@deepseek-ai/dsh"),
         ("lark_cli" | "lark_login", ActionKind::Install) => npm_plan("@larksuite/cli"),
         ("ocr", ActionKind::Install) => npm_plan("@alibaba-group/open-code-review"),
         ("meegle_cli" | "meegle_login", ActionKind::Install) => npm_plan("@lark-project/meegle"),
@@ -91,6 +92,9 @@ pub fn plan_for(id: &str, kind: ActionKind, os: Os) -> Result<Plan, String> {
         ("codex", ActionKind::Login) => Plan::Terminal { args: s(&["codex", "login"]) },
         // agy 首次运行时在终端里引导登录
         ("agy", ActionKind::Login) => Plan::Terminal { args: s(&["agy"]) },
+        ("dsh", ActionKind::Login) => Plan::Manual(
+            "dsh 默认用 DeepSeek 官方接口：在 https://platform.deepseek.com/api_keys 创建 Key，设为用户环境变量 DEEPSEEK_API_KEY；用腾讯云等 OpenAI 兼容网关时，在 ~/.dsh/profiles/headless/cordis.patch.yml 里给 llm-pi-ai 加提供方并改 agent-default-model，Key 放进 apiKeyEnv 指定的用户环境变量。配好后点「重新检测」".into(),
+        ),
         ("lark_login", ActionKind::Login) => Plan::Terminal { args: s(&["lark-cli", "auth", "login"]) },
         ("system_proxy", ActionKind::Fix) => Plan::Manual(
             "客户端不会改动你的环境变量。如需移除：Windows 打开「系统属性 - 环境变量」删除 HTTPS_PROXY / HTTP_PROXY / ALL_PROXY；macOS 检查 shell 配置文件和 launchctl getenv。".into(),

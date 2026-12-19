@@ -16,10 +16,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// 全部检查项，按界面展示顺序。
-pub const ALL_IDS: [&str; 14] = [
+pub const ALL_IDS: [&str; 15] = [
     "claude",
     "codex",
     "agy",
+    "dsh",
     "node",
     "python",
     "git",
@@ -41,6 +42,8 @@ pub fn item_timeout(id: &str, base: Duration) -> Duration {
     // agy 要联网列模型，可能超过 10 秒；meegle 的 `auth status` 每次都联网验令牌，连不上服务器还会重试几次（见 items::check_meegle_login）
     match id {
         "agy" => base * 3,
+        // dsh 要读版本、再拉起一次 dsh 列模型（实测约 4 秒，官方要联网取模型）
+        "dsh" => base * 2,
         "meegle_login" => base * 6,
         _ => base,
     }
@@ -250,7 +253,7 @@ pub fn check_all(probe: &Arc<dyn Probe>) -> Vec<EnvItem> {
 /// 每个机器人都需要的基础项（不含引擎）。首次引导只拦这些项 + 「至少一个引擎可用」。
 pub const BASE_IDS: [&str; 6] = ["node", "python", "git", "lark_cli", "lark_login", "net_feishu"];
 /// 引擎检查项：机器人只需要自己所选的那一个。
-pub const ENGINE_IDS: [&str; 3] = ["claude", "codex", "agy"];
+pub const ENGINE_IDS: [&str; 4] = ["claude", "codex", "agy", "dsh"];
 
 /// 前端算「哪些环境项会阻止启动」用的规则（`env_requirements` 命令返回），与 `ensure_ready` 同一套：
 /// 每个机器人的所需项 = 基础项 + 所选引擎 + 启用技能的 requires；所需项里状态为「错误」的阻止启动。
@@ -282,6 +285,7 @@ pub fn required_ids(bot: &Bot, skills: &[SkillInfo]) -> Vec<&'static str> {
         Engine::Claude => "claude",
         Engine::Codex => "codex",
         Engine::Agy => "agy",
+        Engine::Dsh => "dsh",
     });
     for name in &bot.skills {
         let Some(skill) = skills.iter().find(|s| &s.name == name) else { continue };

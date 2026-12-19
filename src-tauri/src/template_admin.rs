@@ -235,7 +235,7 @@ pub fn clean_draft(text: &str) -> String {
     format!("{}\n", t.trim())
 }
 
-/// 用本机引擎起草（优先 Claude Code，其次 Codex、agy），在临时目录里跑一次，只取最终结果。
+/// 用本机引擎起草（优先 Claude Code，其次 Codex、agy、dsh），在临时目录里跑一次，只取最终结果。
 pub async fn draft_impl(description: String) -> Result<String, String> {
     let description = description.trim().to_string();
     if description.is_empty() {
@@ -246,13 +246,13 @@ pub async fn draft_impl(description: String) -> Result<String, String> {
     }
     let cfg = blocking(config::load).await?;
     let found = blocking(|| {
-        Ok([Engine::Claude, Engine::Codex, Engine::Agy]
+        Ok([Engine::Claude, Engine::Codex, Engine::Agy, Engine::Dsh]
             .into_iter()
             .find_map(|e| runner::find_engine(e).map(|p| (e, p))))
     })
     .await?;
     let Some((engine_kind, program)) = found else {
-        return Err("本机没找到 Claude Code / Codex，先到「环境检查」里装好再用 AI 起草".into());
+        return Err("本机没找到 Claude Code / Codex / agy / dsh，先到「环境检查」里装好再用 AI 起草".into());
     };
     let dir = paths::data_dir().join("template-drafts").join(format!("d{}", now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败：{e}"))?;

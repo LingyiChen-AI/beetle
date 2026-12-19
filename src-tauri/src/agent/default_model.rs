@@ -4,6 +4,8 @@
 //! - Codex：`~/.codex/config.toml` 顶层的 `model = "..."`（选了 profile 时取 `[profiles.<名>]` 里的）；
 //! - Antigravity：`~/.gemini/antigravity-cli/settings.json` 的 `model`。这里存的是显示名
 //!   （如 `Gemini 4 Neon (Medium)`），换成 `agy models` 里的 id 写法（`gemini-4-neon-medium`）。
+//! - dsh：配置是多层 patch 组装出来的，自己解析不可靠。用最近一次按 dsh 实际配置列模型时拿到的默认模型
+//!   （`提供方/模型`，环境检查、设置页取模型时更新，见 `agent::dsh`）；客户端启动后还没列过就读不到。
 //! - Claude 在运行输出（init）里自己报模型，这里不管。
 //!
 //! 读的是此刻的配置：旧运行记录没存模型时也按它显示（默认模型改过的话会不准）。60 秒缓存。
@@ -49,6 +51,7 @@ fn read(engine: Engine) -> Option<String> {
         Engine::Claude => None,
         Engine::Codex => codex_model(&std::fs::read_to_string(home.join(".codex").join("config.toml")).ok()?),
         Engine::Agy => agy_model(&std::fs::read_to_string(home.join(".gemini").join("antigravity-cli").join("settings.json")).ok()?),
+        Engine::Dsh => crate::agent::dsh::last_default(),
     }
 }
 
@@ -138,5 +141,6 @@ mod tests {
         assert_eq!(default_model(Engine::Claude), None);
         assert_eq!(default_model(Engine::Codex), None);
         assert_eq!(default_model(Engine::Agy), None);
+        assert_eq!(default_model(Engine::Dsh), None);
     }
 }

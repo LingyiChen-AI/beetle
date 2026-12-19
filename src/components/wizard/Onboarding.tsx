@@ -58,7 +58,7 @@ export default function Onboarding({
 
   // 只拦基础项 + 「至少一个引擎可用」（只装 Claude Code 不装 Codex 也能继续）
   const errors = onboardingBlockers(env, requirements);
-  const engineIds = requirements?.engines ?? ["claude", "codex", "agy"];
+  const engineIds = requirements?.engines ?? ["claude", "codex", "agy", "dsh"];
   const engineBlocked = errors.some((e) => engineIds.includes(e.id));
   const todo = fixable(env);
 

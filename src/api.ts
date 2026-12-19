@@ -30,10 +30,10 @@ function listen<T>(event: string, cb: (e: { payload: T }) => void): Promise<Unli
   return tauriListen<T>(event, cb);
 }
 
-export type Engine = "claude" | "codex" | "agy";
+export type Engine = "claude" | "codex" | "agy" | "dsh";
 
 /** 引擎的显示名称（界面各处统一用它，别再写「不是 claude 就是 codex」）。 */
-export const ENGINE_LABEL: Record<Engine, string> = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
+export const ENGINE_LABEL: Record<Engine, string> = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", dsh: "DeepSeek" };
 export const engineLabel = (e: Engine | string): string => ENGINE_LABEL[e as Engine] ?? e;
 export type Trigger = "owner" | "all";
 /** 触发方式：mention = @ 机器人；pr_link = 群里发 Gitee / GitHub PR 链接自动触发（不用 @）；both = 两者都可。 */

@@ -28,6 +28,7 @@ pub fn engine_display(engine: Engine) -> &'static str {
         Engine::Claude => "Claude Code",
         Engine::Codex => "Codex",
         Engine::Agy => "Antigravity CLI（agy）",
+        Engine::Dsh => "DeepSeek Harness（dsh）",
     }
 }
 

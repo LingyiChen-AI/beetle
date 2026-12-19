@@ -9,6 +9,7 @@ pub fn label(id: &str) -> &'static str {
         "claude" => "Claude Code CLI",
         "codex" => "Codex CLI",
         "agy" => "Antigravity CLI（agy）",
+        "dsh" => "DeepSeek Harness（dsh）",
         "node" => "Node.js",
         "python" => "Python",
         "git" => "Git",
@@ -75,6 +76,7 @@ pub fn check(id: &str, p: &dyn Probe) -> EnvItem {
         "claude" => check_engine(it, p, "claude", "claude auth login 或 /login"),
         "codex" => check_engine(it, p, "codex", "codex login"),
         "agy" => check_engine(it, p, "agy", "agy（首次运行时登录）"),
+        "dsh" => check_engine(it, p, "dsh", "在 dsh 里配好模型提供方和 Key"),
         "node" => check_runtime(it, p, "node", Some((18, 0)), "Node.js"),
         "python" => check_python(it, p),
         "git" => check_runtime(it, p, "git", None, "Git"),
@@ -123,6 +125,23 @@ fn login_state(p: &dyn Probe, path: &Path, name: &str) -> Option<bool> {
         return match p.run(path, &["models"]) {
             Ok((0, out)) => Some(out.lines().any(|l| l.contains('\t'))),
             Ok(_) => Some(false),
+            Err(_) => None,
+        };
+    }
+    // dsh 没有查登录状态的子命令：按 dsh 实际配置列一次模型（见 agent::dsh），默认提供方能列出模型才算可用
+    // （官方 DeepSeek、腾讯云等网关没设 Key 时都列不出模型）
+    if name == "dsh" {
+        use crate::agent::dsh;
+        let patch = dsh::ensure_models_patch(&dsh::models_dir()).ok()?;
+        let args = dsh::list_models_args(&patch);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        return match p.run(path, &args) {
+            Ok((_, out)) => {
+                let m = dsh::parse_models(&out)?;
+                dsh::remember(&m);
+                let provider = m.default.as_deref().and_then(|d| d.split_once('/')).map(|(p, _)| p);
+                Some(provider.is_some_and(|pv| m.models.iter().any(|x| x.provider == pv)))
+            }
             Err(_) => None,
         };
     }

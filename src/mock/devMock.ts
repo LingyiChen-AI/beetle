@@ -1290,6 +1290,11 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
         claude: [{ id: "opus", label: "Opus · Opus 5.5" }, { id: "sonnet", label: "Sonnet · Sonnet 5.5" }],
         codex: [{ id: "gpt-6-sol", label: "GPT-6-Sol" }],
         agy: [{ id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" }],
+        dsh: [
+          { id: "deepseek-official/deepseek-flash", label: "DeepSeek-V4.1-Flash · DeepSeek" },
+          { id: "deepseek-official/deepseek-v4-pro", label: "DeepSeek-V4-Pro · DeepSeek" },
+          { id: "tencent-lkeap/deepseek-v3.1", label: "DeepSeek V3.1 · 腾讯云 DeepSeek" },
+        ],
       };
       return delay(all[String(a.engine)] ?? []);
     }
@@ -1298,7 +1303,7 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       const base = ["node", "python", "git", "lark_cli", "lark_login", "net_feishu"];
       return delay({
         base,
-        engines: ["claude", "codex", "agy"],
+        engines: ["claude", "codex", "agy", "dsh"],
         bots: Object.fromEntries(
           bots.map((b): [string, string[]] => [b.id, [b.engine, ...base, ...(b.skills.includes("pr-review") || b.template === "code-review" ? ["ocr"] : [])]]),
         ),

@@ -124,6 +124,18 @@ pub fn parse_claude_models(stream: &str) -> Vec<ModelOption> {
     vec![]
 }
 
+/// dsh 的模型：按 dsh 实际配置列出（见 `agent::dsh`），`id` 是 `提供方/模型`，显示「模型名 · 提供方名」。
+fn fetch_dsh_models(program: &Path) -> Result<Vec<ModelOption>, String> {
+    use crate::agent::dsh;
+    let patch = dsh::ensure_models_patch(&dsh::models_dir())?;
+    let args = dsh::list_models_args(&patch);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_cli(program, &args, None)?;
+    let m = dsh::parse_models(&out).ok_or("dsh 没有列出模型")?;
+    dsh::remember(&m);
+    Ok(m.models.iter().map(|x| ModelOption { id: x.key(), label: format!("{} · {}", x.name, x.provider_name) }).collect())
+}
+
 /// 运行一次 CLI（隐藏窗口、限时），可选写入 stdin，返回 stdout。agy 带上关闭自动更新和代理。
 fn run_cli(program: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
     use std::io::Write;
@@ -151,7 +163,8 @@ fn run_cli(program: &Path, args: &[&str], stdin: Option<&str>) -> Result<String,
 /// 实时取各引擎当前账号可用的模型：
 /// - Claude Code：stream-json 发 `initialize` 控制请求，回复里有模型列表（Agent SDK 的 supportedModels 同源）；
 /// - Codex：`codex debug models`；
-/// - agy：`agy models`。
+/// - agy：`agy models`；
+/// - dsh：挂列模型插件跑一次 dsh，按它实际配置的提供方（官方、腾讯云等网关）列出。
 ///
 /// 取不到（没装、没登录、超时）返回空列表，界面上仍可手填。
 pub fn fetch_engine_models(engine: config::Engine) -> Vec<ModelOption> {
@@ -166,6 +179,7 @@ pub fn fetch_engine_models(engine: config::Engine) -> Vec<ModelOption> {
         .map(|s| parse_claude_models(&s)),
         config::Engine::Codex => run_cli(&program, &["debug", "models"], None).map(|s| parse_codex_models(&s)),
         config::Engine::Agy => run_cli(&program, &["models"], None).map(|s| parse_agy_models(&s)),
+        config::Engine::Dsh => fetch_dsh_models(&program),
     };
     got.unwrap_or_else(|e| {
         eprintln!("beetle: 取 {name} 模型列表失败：{e}");

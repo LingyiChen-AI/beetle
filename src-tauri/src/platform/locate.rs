@@ -96,6 +96,10 @@ pub fn quiet_env(cmd: &mut std::process::Command, program: &Path) {
     if is_ocr(program) {
         cmd.env(OCR_NO_UPDATE_ENV.0, OCR_NO_UPDATE_ENV.1);
     }
+    // dsh 各提供方的 Key 在用户环境变量里，带上最新值（客户端启动后才设的也能用）
+    if program.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("dsh")) {
+        cmd.envs(crate::agent::dsh::user_env());
+    }
 }
 
 /// ocr（open-code-review）每次运行时，距上次检查超过 18 分钟就在后台 `npm i -g` 重装自己。

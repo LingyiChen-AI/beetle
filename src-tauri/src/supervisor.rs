@@ -214,6 +214,7 @@ impl SupervisorDeps {
         engines.insert(Engine::Claude, Arc::new(Claude));
         engines.insert(Engine::Codex, Arc::new(Codex));
         engines.insert(Engine::Agy, Arc::new(crate::agent::agy::Agy));
+        engines.insert(Engine::Dsh, Arc::new(crate::agent::dsh::Dsh));
         SupervisorDeps {
             runner: Arc::new(RunnerDeps { store, engines, locate: Arc::new(runner::find_engine), interpreters }),
             transport: feishu_transport(),

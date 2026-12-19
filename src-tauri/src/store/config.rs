@@ -15,6 +15,8 @@ pub enum Engine {
     Codex,
     /// Antigravity CLI（命令 `agy`）
     Agy,
+    /// DeepSeek Harness（命令 `dsh`）
+    Dsh,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

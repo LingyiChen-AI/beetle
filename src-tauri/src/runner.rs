@@ -58,6 +58,7 @@ pub fn program_name(engine: Engine) -> &'static str {
         Engine::Claude => "claude",
         Engine::Codex => "codex",
         Engine::Agy => "agy",
+        Engine::Dsh => "dsh",
     }
 }
 

@@ -18,6 +18,8 @@
 //! - Claude Code：`.claude/settings.json` 的 `permissions.deny` + `additionalDirectories`，规则写法见 `skills::BUILTIN_DENY`。
 //! - agy（Antigravity CLI）：读 `AGENTS.md`；禁止清单由 `.agents/hooks.json` 的 `PreToolUse` 钩子调
 //!   `beetle --agy-guard .agents/beetle-guard.json` 判定（见 `agy_guard`、`agent::agy`）。
+//! - dsh（DeepSeek Harness）：同样读 `AGENTS.md` 和 `.agents/skills`；禁止清单由 `.agents/beetle-dsh-guard.mjs`
+//!   插件调同一个 `beetle --agy-guard` 判定，经 `.agents/beetle-dsh.yml` 挂进 dsh（见 `agent::dsh`）。
 
 use crate::platform::paths;
 use crate::skills;
@@ -427,6 +429,14 @@ pub fn prepare(
         &agents.join("hooks.json"),
         &serde_json::to_string_pretty(&agy_hooks(&beetle_exe_native())).map_err(|e| format!("序列化 hooks.json 失败：{e}"))?,
     )?;
+    // dsh：守卫插件 + 挂插件的 patch（规则同上一份 beetle-guard.json），指定模型用的 patch
+    {
+        use crate::agent::dsh;
+        write_file(&agents.join(dsh::GUARD_PLUGIN), dsh::GUARD_PLUGIN_SRC)?;
+        let rules = fwd(&agents.join(crate::agy_guard::RULES_FILE));
+        write_file(&agents.join(dsh::GUARD_PATCH), &dsh::guard_patch(&beetle_exe_native(), &rules, &fwd(&dir)))?;
+        write_file(&agents.join(dsh::MODEL_PATCH), dsh::MODEL_PATCH_SRC)?;
+    }
     // 改名前生成的同名文件留在旧工作区里：删掉，免得 Codex 同时加载两份规则、Agent 读到过期配置
     let _ = std::fs::remove_file(dir.join(".codex").join("rules").join("bug-patrol.rules"));
     let _ = std::fs::remove_file(dir.join("bug-patrol.runtime.json"));
@@ -753,6 +763,19 @@ mod tests {
         assert_eq!(v["decision"], "deny");
         let v = crate::agy_guard::decide(
             &json!({"cwd": wsd, "toolCall": {"name": "write_file", "args": {"Path": "AGENTS.md"}}}),
+            &rules,
+        );
+        assert_eq!(v["decision"], "deny");
+
+        // dsh：插件、守卫 patch（指向同一份规则）、模型 patch 都写好；apply_patch 翻译成的 Paths 数组同样受保护
+        use crate::agent::dsh;
+        assert_eq!(read(&ws.dir.join(".agents").join(dsh::GUARD_PLUGIN)), dsh::GUARD_PLUGIN_SRC);
+        assert_eq!(read(&ws.dir.join(".agents").join(dsh::MODEL_PATCH)), dsh::MODEL_PATCH_SRC);
+        let patch = read(&ws.dir.join(".agents").join(dsh::GUARD_PATCH));
+        assert!(patch.contains(&format!("rules: \"{wsd}/.agents/beetle-guard.json\"")), "{patch}");
+        assert!(patch.contains(&format!("cwd: \"{wsd}\"")), "{patch}");
+        let v = crate::agy_guard::decide(
+            &json!({"cwd": wsd, "toolCall": {"name": "write_file", "args": {"Paths": ["reports/a.md", ".agents/beetle-dsh.yml"]}}}),
             &rules,
         );
         assert_eq!(v["decision"], "deny");

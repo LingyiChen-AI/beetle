@@ -69,6 +69,7 @@ const ENGINES: [Engine, string][] = [
   ["claude", "Claude Code"],
   ["codex", "Codex"],
   ["agy", "Antigravity"],
+  ["dsh", "DeepSeek"],
 ];
 
 function Seg<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {

@@ -1,6 +1,6 @@
 // 统计图配色：运行时从 tokens.css 的语义 token 读出实际色值（canvas 不认 var()），
 // <html> 的 data-theme / data-accent 变化时重新读，图表跟着深浅色和主题色变。
-// 同一含义的颜色全页固定：成功 = success、失败 = danger、超时 = warning；Claude = 主题色、Codex = info、Antigravity = 紫色（series[3]）。
+// 同一含义的颜色全页固定：成功 = success、失败 = danger、超时 = warning；Claude = 主题色、Codex = info、Antigravity = 紫色（series[3]）、DeepSeek = 橙色（series[4]）。
 import { useEffect, useState } from "react";
 import { fmtDur, fmtTokens } from "../../format";
 import { engineLabel, type StatsBotRow, type StatsDay, type StatsGroupTokens, type StatsNamedCount } from "../../api";
@@ -68,7 +68,7 @@ export function useChartColors(): ChartColors {
 }
 
 export const engineColor = (c: ChartColors, engine: string) =>
-  engine === "claude" ? c.accent : engine === "codex" ? c.info : engine === "agy" ? c.series[3] : c.dim;
+  engine === "claude" ? c.accent : engine === "codex" ? c.info : engine === "agy" ? c.series[3] : engine === "dsh" ? c.series[4] : c.dim;
 
 const FONT = '"Inter Variable", Inter, "Microsoft YaHei", "PingFang SC", system-ui, sans-serif';
 

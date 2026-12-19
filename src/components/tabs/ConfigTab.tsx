@@ -193,6 +193,7 @@ export default function ConfigTab({
                 { value: "claude", label: "Claude Code" },
                 { value: "codex", label: "Codex" },
                 { value: "agy", label: "Antigravity" },
+                { value: "dsh", label: "DeepSeek" },
               ]}
             />
           </div>
