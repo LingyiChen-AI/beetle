@@ -319,6 +319,8 @@ mod tests {
             doc_url: None,
             trigger: Trigger::Owner,
             all_projects: false,
+            bot_trigger_keywords: Vec::new(),
+            notify_only: false,
         }
     }
 

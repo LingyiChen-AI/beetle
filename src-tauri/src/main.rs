@@ -13,6 +13,10 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--agy-guard") {
         std::process::exit(beetle_lib::agy_guard::cli_main(&args[2..]));
     }
+    // 机器人往它登记过的另一个群发消息并 @ 人：beetle --bot-send，参数 JSON 从标准输入读（见 botsend.rs），不启动界面。
+    if args.get(1).map(String::as_str) == Some("--bot-send") {
+        std::process::exit(beetle_lib::botsend::cli_main(&args[2..]));
+    }
     if args.get(1).map(String::as_str) == Some("--import-secret") {
         let Some(app_id) = args.get(2) else {
             eprintln!("用法：beetle --import-secret <app_id>（密钥从标准输入读入）");

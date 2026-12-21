@@ -869,6 +869,7 @@ fn group_slug_and_incoming_conversion() {
         root_id: None,
         create_time_ms: 0,
         mention_union_ids: vec!["on_bot".into()],
+        from_bot: false,
     };
     let raw = incoming_to_raw(m.clone(), av, NOW).unwrap();
     assert_eq!(raw.chat_name, "研发群");

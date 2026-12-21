@@ -15,6 +15,8 @@ fn group(chat_id: &str, projects: &[&str]) -> Group {
         doc_url: None,
         trigger: Trigger::Owner,
         all_projects: false,
+        bot_trigger_keywords: Vec::new(),
+        notify_only: false,
     }
 }
 

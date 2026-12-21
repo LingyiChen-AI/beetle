@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agy_guard;
+pub mod botsend;
 pub mod avatar;
 pub mod bitable;
 pub mod catalog;

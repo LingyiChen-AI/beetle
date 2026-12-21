@@ -51,10 +51,13 @@ function GroupCard({
   onDone,
   onCancel,
   onGoProjects,
+  acceptBotMessages,
 }: {
   botId: string;
   group: Group;
   isNew?: boolean;
+  /** 机器人开了「接收其他机器人的消息」：显示本群的触发关键词 */
+  acceptBotMessages?: boolean;
   runs: RunRecord[];
   projectNames: string[];
   onDone: () => Promise<void> | void;
@@ -73,7 +76,13 @@ function GroupCard({
   const save = async (next: Group) => {
     setError(null);
     try {
-      await saveGroup(botId, { ...next, slug: next.slug.trim() || defaultSlug(next.chat_id), doc_url: next.doc_url?.trim() || null });
+      const bot_trigger_keywords = (next.bot_trigger_keywords ?? []).map((k) => k.trim()).filter(Boolean);
+      await saveGroup(botId, {
+        ...next,
+        slug: next.slug.trim() || defaultSlug(next.chat_id),
+        doc_url: next.doc_url?.trim() || null,
+        bot_trigger_keywords,
+      });
       setEditing(false);
       await onDone();
       return true;
@@ -265,8 +274,53 @@ function GroupCard({
           />
         </div>
       </div>
+      <div className="grid" style={{ gridTemplateColumns: "1.2fr 2.2fr", gap: 14, marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--line)" }}>
+        <Checkbox
+          checked={editing ? !!g.notify_only : !!group.notify_only}
+          onChange={(v) => (editing ? setG((x) => ({ ...x, notify_only: v })) : void save({ ...group, notify_only: v }))}
+          label="只用来发消息"
+          description="机器人在这个群不响应任何消息（@、PR 链接、机器人消息都不理），只用来发通知"
+        />
+        {acceptBotMessages && !(editing ? g.notify_only : group.notify_only) ? (
+          <div className="min-w-0">
+            <span className="lbl flex items-center gap-1.5">
+              机器人消息触发关键词
+              <HelpTip text="群里其他机器人发的消息（如告警卡片）包含任一关键词就自动处理，不用 @；留空则这个群不因机器人消息触发。多个关键词用逗号或顿号分开" label="触发关键词" />
+            </span>
+            {editing ? (
+              <input
+                className="inp"
+                style={{ height: 28 }}
+                aria-label="机器人消息触发关键词"
+                placeholder="如：RPA 程序异常（多个用逗号分开）"
+                value={(g.bot_trigger_keywords ?? []).join("，")}
+                onChange={(e) => setG({ ...g, bot_trigger_keywords: splitKeywords(e.target.value) })}
+              />
+            ) : (group.bot_trigger_keywords ?? []).length ? (
+              <div className="flex flex-wrap gap-1.5">
+                {(group.bot_trigger_keywords ?? []).map((k) => (
+                  <span key={k} className="chip c-blue">
+                    {k}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span style={{ color: "var(--dim)", fontSize: 12 }}>没有设置，这个群不因机器人消息触发</span>
+            )}
+          </div>
+        ) : (
+          <span />
+        )}
+      </div>
     </div>
   );
+}
+
+/** 关键词输入：中英文逗号、顿号、换行都能分隔；保留输入中的空格，只去掉每项首尾空白和空项。 */
+export function splitKeywords(raw: string): string[] {
+  const parts = raw.split(/[,，、\n]/);
+  // 正在输入时保留最后一项的原样（可能是空的），避免输入「，」后立刻被吞掉；保存时后端按去空白后匹配
+  return parts.map((p, i) => (i === parts.length - 1 ? p.trimStart() : p.trim())).filter((p, i) => p !== "" || i === parts.length - 1);
 }
 
 /** 设置机器人负责的项目：默认选中各群已有的项目；保存后所选群的「负责项目」就是这里选中的（新勾的加进去，取消的移除）。 */
@@ -434,11 +488,12 @@ export default function GroupsTab({
 
       <div className="grid" style={{ gap: 10 }}>
         {bot.groups.map((g) => (
-          <GroupCard key={g.chat_id} botId={bot.id} group={g} runs={runs} projectNames={projectNames} onDone={onChanged} onGoProjects={onGoProjects} />
+          <GroupCard key={g.chat_id} botId={bot.id} acceptBotMessages={!!bot.accept_bot_messages} group={g} runs={runs} projectNames={projectNames} onDone={onChanged} onGoProjects={onGoProjects} />
         ))}
         {adding ? (
           <GroupCard
             botId={bot.id}
+            acceptBotMessages={!!bot.accept_bot_messages}
             isNew
             group={{ chat_id: "", name: "", slug: "", projects: [], doc_url: null, trigger: "owner", all_projects: false }}
             runs={[]}

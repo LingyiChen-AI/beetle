@@ -54,6 +54,10 @@ export interface Group {
   trigger: Trigger;
   /** 全部项目都可查，由 AI 按问题自行定位项目（旧配置没有这个字段 = false） */
   all_projects?: boolean;
+  /** 其他机器人在本群发的消息包含任一关键词就触发（机器人开了「接收其他机器人的消息」才生效）；空 = 不触发 */
+  bot_trigger_keywords?: string[];
+  /** 只用来发消息：机器人在本群不响应任何消息，只作为 `beetle --bot-send` 的目标群 */
+  notify_only?: boolean;
 }
 
 export interface Bot {
@@ -75,6 +79,8 @@ export interface Bot {
   model?: string | null;
   /** 群里回复用飞书卡片；默认 false = 普通消息气泡（旧配置没有这个字段）。 */
   reply_card?: boolean;
+  /** 接收其他机器人在群里发的消息（总开关）；哪些消息触发看各群的 bot_trigger_keywords。 */
+  accept_bot_messages?: boolean;
 }
 
 export type BotState =

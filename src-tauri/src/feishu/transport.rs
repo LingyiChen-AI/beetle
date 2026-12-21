@@ -49,6 +49,9 @@ pub struct IncomingMessage {
     pub create_time_ms: i64,
     /// 消息里被 @ 的所有人的 union_id（含机器人自己，缺失或为空的跳过）。
     pub mention_union_ids: Vec<String>,
+    /// 发送者是其他机器人（`sender_type` 为 bot / app）。机器人没开「接收其他机器人的消息」时由分发层丢掉。
+    /// 要收到这类消息，飞书应用还需开通 `im:message.group_msg.include_bot:read`。
+    pub from_bot: bool,
 }
 
 pub enum Status {
@@ -462,6 +465,65 @@ impl Client {
         let api = &self.api;
         let url = format!("{api}/open-apis/im/v1/messages/{message_id}/reply");
         self.send_content(&url, body).await
+    }
+
+    /// 往群里发一条新消息（不是回复），返回新消息的 message_id。`content` 是对应 `msg_type` 的内容 JSON。
+    pub async fn send_to_chat(&self, chat_id: &str, kind: &str, content: serde_json::Value) -> Result<Option<String>, String> {
+        if !valid_message_id(chat_id) {
+            return Err("群 ID 不合法".into());
+        }
+        let body = json!({ "receive_id": chat_id, "msg_type": kind, "content": content.to_string() });
+        let api = &self.api;
+        self.send_content(&format!("{api}/open-apis/im/v1/messages?receive_id_type=chat_id"), body).await
+    }
+
+    /// 群成员（open_id, 名字），翻页取全。需要应用有读取群成员的权限（如 `im:chat.members:read`）。
+    pub async fn chat_members(&self, chat_id: &str) -> Result<Vec<(String, String)>, String> {
+        if !valid_message_id(chat_id) {
+            return Err("群 ID 不合法".into());
+        }
+        #[derive(Deserialize)]
+        struct Resp {
+            code: i64,
+            data: Option<Data>,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            #[serde(default)]
+            items: Vec<Item>,
+            #[serde(default)]
+            has_more: bool,
+            #[serde(default)]
+            page_token: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            member_id: String,
+            #[serde(default)]
+            name: String,
+        }
+        let api = &self.api;
+        let mut out = Vec::new();
+        let mut page: Option<String> = None;
+        for _ in 0..20 {
+            let token = self.tenant_token().await?;
+            let mut params = vec![("member_id_type", "open_id"), ("page_size", "100")];
+            if let Some(p) = &page {
+                params.push(("page_token", p.as_str()));
+            }
+            let url = Url::parse_with_params(&format!("{api}/open-apis/im/v1/chats/{chat_id}/members"), &params)
+                .map_err(|e| format!("读取群成员的地址不合法：{e}"))?;
+            let req = self.http()?.get(url).bearer_auth(token);
+            let resp: Resp = request_json(req, "读取群成员").await?;
+            check_code(resp.code, "读取群成员")?;
+            let Some(data) = resp.data else { break };
+            out.extend(data.items.into_iter().map(|i| (i.member_id, i.name)));
+            match data.page_token.filter(|p| data.has_more && !p.is_empty()) {
+                Some(p) => page = Some(p),
+                None => break,
+            }
+        }
+        Ok(out)
     }
 
     async fn send_content(
@@ -897,7 +959,9 @@ fn parse_event(
     }
     let event: MessageEvent = serde_json::from_value(envelope.event)?;
     let message = event.message;
-    if event.sender.sender_type != "user"
+    // 文档写 user / bot；消息列表接口里机器人是 app，两种都认
+    let from_bot = matches!(event.sender.sender_type.as_str(), "bot" | "app");
+    if !(event.sender.sender_type == "user" || from_bot)
         || !matches!(message.chat_type.as_str(), "p2p" | "group")
         || message.message_id.is_empty()
         || message.chat_id.is_empty()
@@ -905,13 +969,16 @@ fn parse_event(
     {
         return Ok(None);
     }
+    // 其他机器人只在群里算数，私聊里机器人发来的一律不理
+    if from_bot && message.chat_type != "group" {
+        return Ok(None);
+    }
     let sender_union_id = event.sender.sender_id.union_id.clone().filter(|id| !id.is_empty());
-    let Some(sender) = event
-        .sender
-        .sender_id
-        .open_id
-        .filter(|id| !id.is_empty() && id != bot)
-    else {
+    let open_id = event.sender.sender_id.open_id.filter(|id| !id.is_empty());
+    if open_id.as_deref() == Some(bot) {
+        return Ok(None); // 自己发的消息永远不处理，防止循环
+    }
+    let Some(sender) = open_id.or_else(|| from_bot.then(|| "bot".to_string())) else {
         return Ok(None);
     };
     let mentions = message.mentions.unwrap_or_default();
@@ -949,6 +1016,7 @@ fn parse_event(
             .and_then(|value| value.parse().ok())
             .unwrap_or(0),
         mention_union_ids,
+        from_bot,
     }))
 }
 
@@ -976,9 +1044,61 @@ fn message_text(
         "share_chat" => "[群名片]".into(),
         "share_user" => "[个人名片]".into(),
         "location" => "[位置]".into(),
-        "interactive" => "[卡片]".into(),
+        "interactive" => serde_json::from_str(content)
+            .ok()
+            .map(|value| card_text(&value, bot_mention_keys))
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "[卡片]".into()),
         _ => "[消息]".into(),
     }
+}
+
+/// 卡片：事件里是 `{title, elements: [[元素…]…]}`，和富文本的 `{title, content}` 同一种二维结构，
+/// 换成 `content` 复用 `post_text`（链接保留成「文字（链接）」，这样卡片里的下载链接也能拿到）。
+fn card_text(content: &serde_json::Value, bot_mention_keys: &[&str]) -> String {
+    let Some(rows) = content.get("elements").and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    // 卡片的两栏字段是「名」「\n值」「名」「\n值」连着排：值和下一个字段名之间补换行，免得粘成「示例商家账号」
+    let is_text = |e: &serde_json::Value| e.get("tag").and_then(|t| t.as_str()) == Some("text");
+    let text_of = |e: &serde_json::Value| e.get("text").and_then(|t| t.as_str()).unwrap_or_default().to_string();
+    let rows: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            let mut out: Vec<serde_json::Value> = Vec::new();
+            for e in row.as_array().into_iter().flatten() {
+                // 卡片特有的元素先换成文字：备注（里面一层元素）取文字，分割线写成 ---
+                let e = &match e.get("tag").and_then(|t| t.as_str()) {
+                    Some("note") => {
+                        let t: String = e
+                            .get("elements")
+                            .and_then(|v| v.as_array())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|i| i.get("text").and_then(|v| v.as_str()))
+                            .collect();
+                        serde_json::json!({"tag": "text", "text": t})
+                    }
+                    Some("hr") => serde_json::json!({"tag": "text", "text": "---"}),
+                    _ => e.clone(),
+                };
+                if let Some(prev) = out.last() {
+                    let (p, n) = (text_of(prev), text_of(e));
+                    if is_text(prev) && is_text(e) && !p.ends_with(char::is_whitespace) && !n.starts_with(char::is_whitespace) {
+                        out.push(serde_json::json!({"tag": "text", "text": "\n"}));
+                    }
+                }
+                out.push(e.clone());
+            }
+            serde_json::Value::Array(out)
+        })
+        .collect();
+    let mut body = serde_json::Map::new();
+    if let Some(title) = content.get("title") {
+        body.insert("title".into(), title.clone());
+    }
+    body.insert("content".into(), serde_json::Value::Array(rows));
+    post_text(&serde_json::Value::Object(body), bot_mention_keys)
 }
 
 /// 富文本：逐段拼出纯文本，去掉 @机器人；其他人的 @ 用名字，图片 / 视频给占位。
@@ -1159,12 +1279,39 @@ mod tests {
         assert_eq!(message.sender_union_id.as_deref(), Some("on_user"));
         assert_eq!(message.text, " /edit @_user_10\n#   \n");
 
-        payload["event"]["sender"]["sender_type"] = json!("app");
-        assert!(
-            parse_event(&serde_json::to_vec(&payload).unwrap(), "ou_bot", "cli_test")
-                .unwrap()
-                .is_none()
-        );
+        assert!(!message.from_bot);
+
+        // 其他机器人发的群消息放进来、标 from_bot（要不要处理由分发层按机器人开关定）
+        for kind in ["app", "bot"] {
+            payload["event"]["sender"]["sender_type"] = json!(kind);
+            let m = parse_event(&serde_json::to_vec(&payload).unwrap(), "ou_bot", "cli_test").unwrap().unwrap();
+            assert!(m.from_bot, "{kind}");
+        }
+        // 机器人自己发的永远不要
+        payload["event"]["sender"]["sender_id"]["open_id"] = json!("ou_bot");
+        assert!(parse_event(&serde_json::to_vec(&payload).unwrap(), "ou_bot", "cli_test").unwrap().is_none());
+        // 没有 open_id 的机器人消息照样收，发送人记 bot
+        payload["event"]["sender"]["sender_id"] = json!({});
+        assert_eq!(parse_event(&serde_json::to_vec(&payload).unwrap(), "ou_bot", "cli_test").unwrap().unwrap().sender_open_id, "bot");
+        // 私聊里机器人发来的不理；未知发送者类型不理
+        payload["event"]["message"]["chat_type"] = json!("p2p");
+        assert!(parse_event(&serde_json::to_vec(&payload).unwrap(), "ou_bot", "cli_test").unwrap().is_none());
+        payload["event"]["message"]["chat_type"] = json!("group");
+        payload["event"]["sender"]["sender_type"] = json!("system");
+        assert!(parse_event(&serde_json::to_vec(&payload).unwrap(), "ou_bot", "cli_test").unwrap().is_none());
+    }
+
+    /// 告警卡片（真实结构，内容换成示例值）：标题、字段、备注里的运行编号、`a` 元素里的下载链接都要拿到。
+    #[test]
+    fn interactive_card_text_keeps_fields_note_and_links() {
+        let content = r#"{"title":"RPA 程序异常 · 示例应用","elements":[[{"tag":"text","text":"商家"},{"tag":"text","text":"\n示例商家"},{"tag":"text","text":"平台"},{"tag":"text","text":"\n示例平台"}],[{"tag":"hr"}],[{"tag":"text","text":"程序问题"}],[{"tag":"text","text":"· 示例店：列表「下一页」点击失败"}],[{"tag":"note","elements":[{"tag":"text","text":"运行编号 20261221-190121-demo_app-e9baa4ca"}]}],[{"tag":"text","text":"异常现场证据"}],[{"tag":"text","text":"· "},{"tag":"a","href":"https://example.oss.test/evidence.zip?Expires=1&Signature=x","text":"示例店 · 下载异常现场 #1"}]]}"#;
+        let text = message_text("interactive", content, &[], &[]);
+        assert!(text.starts_with("RPA 程序异常 · 示例应用\n商家\n示例商家\n平台\n示例平台"), "{text}");
+        assert!(text.contains("\n---\n程序问题\n· 示例店：列表「下一页」点击失败"), "{text}");
+        assert!(text.contains("运行编号 20261221-190121-demo_app-e9baa4ca"), "{text}");
+        assert!(text.contains("· 示例店 · 下载异常现场 #1（https://example.oss.test/evidence.zip?Expires=1&Signature=x）"), "{text}");
+        assert_eq!(message_text("interactive", "{}", &[], &[]), "[卡片]", "认不出的卡片退回占位");
+        assert_eq!(message_text("interactive", "not json", &[], &[]), "[卡片]");
     }
 
     #[test]

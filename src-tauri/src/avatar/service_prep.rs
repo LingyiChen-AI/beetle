@@ -67,6 +67,8 @@ pub(crate) fn avatar_group(chat_id: &str, chat_name: &str) -> Group {
         doc_url: None,
         trigger: Trigger::All,
         all_projects: true,
+        bot_trigger_keywords: Vec::new(),
+        notify_only: false,
     }
 }
 

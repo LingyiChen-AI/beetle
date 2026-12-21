@@ -241,6 +241,8 @@ fn group(chat: &str, trigger: Trigger) -> Group {
         doc_url: None,
         trigger,
         all_projects: false,
+        bot_trigger_keywords: Vec::new(),
+        notify_only: false,
     }
 }
 
@@ -312,6 +314,7 @@ fn msg(mid: &str, chat: &str, sender: &str) -> IncomingMessage {
         root_id: None,
         create_time_ms: 1763548800123,
         mention_union_ids: vec![],
+        from_bot: false,
     }
 }
 

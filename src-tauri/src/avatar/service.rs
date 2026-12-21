@@ -735,6 +735,7 @@ impl Inner {
                 }
                 e
             }),
+            from_bot: false,
         };
         let resume = lock(&self.sessions).get(&item.chat_id).cloned();
         let input = RunInput {

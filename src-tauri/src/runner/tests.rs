@@ -45,6 +45,8 @@ fn input(engine: Engine) -> RunInput {
         doc_url: None,
         trigger: Trigger::All,
         all_projects: false,
+        bot_trigger_keywords: Vec::new(),
+        notify_only: false,
     };
     let ctx = PromptContext {
         chat_id: "oc_abc".into(),
@@ -61,6 +63,7 @@ fn input(engine: Engine) -> RunInput {
         pr_url: None,
         followup: None,
         extra: None,
+        from_bot: false,
     };
     RunInput {
         run_id: uuid::Uuid::new_v4().to_string(),
@@ -437,7 +440,7 @@ fn agent_extra_dirs_cover_runtime_state_dirs() {
     let _home = test_home();
     let cfg = AppConfig::default();
     let dirs = agent_extra_dirs(&cfg);
-    for want in [cfg.code_cache_dir(), crate::review_card::state_root(), workspace::meegle_index_dir(), crate::bitable::index_dir()] {
+    for want in [cfg.code_cache_dir(), crate::review_card::state_root(), workspace::meegle_index_dir(), crate::bitable::index_dir(), workspace::skill_state_dir()] {
         assert!(dirs.contains(&want), "缺 {}", want.display());
     }
     let req = AgentRequest {

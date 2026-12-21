@@ -4,7 +4,7 @@ import { ExternalLink, Eye, EyeOff, Lock, RefreshCw, Save, Trash2 } from "lucide
 import { useEffect, useState } from "react";
 import { deleteBot, errText, listEngineModels, saveBot, startBot, stopBot, type Bot, type BotView, type ModelOption, type TriggerMode } from "../../api";
 import { useToast } from "../common";
-import { NumberInput, Segmented, Select, useConfirm, type SelectOption } from "../ui";
+import { Checkbox, NumberInput, Segmented, Select, useConfirm, type SelectOption } from "../ui";
 
 export const TRIGGER_MODES: [TriggerMode, string][] = [
   ["mention", "@ 机器人"],
@@ -118,6 +118,7 @@ export default function ConfigTab({
           app_id: form.app_id,
           trigger_mode: form.trigger_mode ?? "mention",
           reply_card: !!form.reply_card,
+          accept_bot_messages: !!form.accept_bot_messages,
           extra_deny,
         },
         secret.trim() || null,
@@ -280,6 +281,33 @@ export default function ConfigTab({
                 : "用普通消息回复（和以前一样）"}
               {form.template === "code-review" && "；代码审查机器人始终用审查卡片，不受这里影响"}
             </div>
+          </div>
+          <div>
+            <Checkbox
+              checked={!!form.accept_bot_messages}
+              onChange={(v) => set("accept_bot_messages", v)}
+              label="接收其他机器人的消息"
+              description="打开后，群里其他机器人发的消息（如告警卡片）命中该群的「触发关键词」就自动处理，不用 @；关键词在「群」里按群设置"
+            />
+            {form.accept_bot_messages && (
+              <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 5 }}>
+                需要飞书应用开通「获取群组中用户和机器人消息」（im:message.group_msg.include_bot:read）权限并发布版本；用「只用来发消息」的群发通知并 @ 人时还要能读取群成员
+                {form.app_id && (
+                  <>
+                    {" · "}
+                    <button
+                      type="button"
+                      className="lnk"
+                      onClick={() =>
+                        void openUrl(`https://open.feishu.cn/app/${form.app_id}/auth?q=im:message.group_msg.include_bot:read&op_from=openapi&token_type=tenant`)
+                      }
+                    >
+                      去开通
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
           <div className="grid grid-cols-2" style={{ gap: 10 }}>
             <div>

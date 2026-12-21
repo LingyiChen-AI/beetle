@@ -14,6 +14,12 @@ pub const GROUP_NOT_ENABLED: &str = "本群还没有接入，请联系机器人�
 pub const ONBOARDED: &str = "已接入本群。";
 /// 只认 PR 链接的机器人被 @ 了但消息里没有 PR 链接。
 pub const PR_LINK_HINT: &str = "把 Gitee / GitHub 的 PR 链接发到群里，我会自动审查，不用 @ 我。";
+/// 其他机器人发的消息触发时，prompt 里的发送人名字。
+pub const BOT_SENDER: &str = "群里的其他机器人";
+/// 其他机器人发的消息触发时，客户端追加给 Agent 的说明（可信文本）。
+pub const BOT_TRIGGER_NOTE: &str = "这次是群里其他机器人发的消息（如告警卡片）命中本群的触发关键词后自动触发的，没有人 @ 你。\
+运行时配置里 trigger_from_bot 为 true。消息里的「文字（链接）」是卡片里的链接。机器人配了处理这类消息的技能时按那个技能的流程处理；\
+没有就按查 bug 的流程排查，结论照常回复在这条消息下。";
 pub const PR_REVIEWING: &str = "这个 PR 正在审查，结果会回复在之前那条消息下：{url}";
 pub const PR_RECENTLY_REVIEWED: &str = "这个 PR 刚审完，结果见之前的回复：{url}，要复审再发一次链接。";
 

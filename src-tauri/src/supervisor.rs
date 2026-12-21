@@ -323,6 +323,8 @@ fn p2p_group(cfg: &AppConfig, chat_id: &str) -> Group {
         doc_url: None,
         trigger: Trigger::Owner,
         all_projects: true,
+        bot_trigger_keywords: Vec::new(),
+        notify_only: false,
     }
 }
 
@@ -727,7 +729,7 @@ impl Inner {
                             "消息 {} 未触发：没有取到机器人主人的 union_id（lark-cli 未登录？），「仅机器人主人」的群和私聊不会触发",
                             msg.message_id
                         ));
-                    } else if !matches!(reason, "no-mention" | "group-not-registered") {
+                    } else if !matches!(reason, "no-mention" | "group-not-registered" | "bot-message" | "bot-no-keyword" | "notify-only") {
                         log(format!("忽略消息 {}：{reason}", msg.message_id));
                     }
                 }
@@ -903,13 +905,14 @@ impl Inner {
             return;
         }
         // 只认 PR 链接的机器人被主人 @ 来接入新群：接入完只回用法，没有 PR 可审，不拉起 Agent
-        if msg.is_group && job.pr.is_none() && !bot.trigger_mode.accepts_mention() {
+        if msg.is_group && !msg.from_bot && job.pr.is_none() && !bot.trigger_mode.accepts_mention() {
             let reply = format!("{}{}", copy::ONBOARDED, copy::PR_LINK_HINT);
             self.finish_without_run(&t, &job.run_id, RunStatus::Replied, "只接入群，没有 PR 链接可审", &reply).await;
             return;
         }
 
         let (sender_name, parent_text) = self.resolve_people(&msg).await;
+        let sender_name = if msg.from_bot { copy::BOT_SENDER.to_string() } else { sender_name };
         let owner = lock(&self.owner).clone();
         let ctx = PromptContext {
             chat_id: msg.chat_id.clone(),
@@ -925,7 +928,8 @@ impl Inner {
             time: format_time(msg.create_time_ms),
             pr_url: job.pr.as_ref().map(PrRef::url),
             followup: None,
-            extra: None,
+            extra: msg.from_bot.then(|| copy::BOT_TRIGGER_NOTE.to_string()),
+            from_bot: msg.from_bot,
         };
         let input = RunInput {
             run_id: job.run_id.clone(),

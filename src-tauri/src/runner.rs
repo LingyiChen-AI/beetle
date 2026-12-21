@@ -119,6 +119,7 @@ pub(crate) fn agent_extra_dirs(cfg: &AppConfig) -> Vec<PathBuf> {
         crate::review_card::state_root(),
         workspace::meegle_index_dir(),
         crate::bitable::index_dir(),
+        workspace::skill_state_dir(),
     ]
 }
 
@@ -277,6 +278,7 @@ async fn execute<F: Fn(&StepRecord)>(
         message_id: ctx.trigger_message_id.clone(),
         sender_open_id: ctx.sender_open_id.clone(),
         is_owner: ctx.is_owner,
+        from_bot: ctx.from_bot,
     };
     let ws = match workspace::prepare(cfg, bot, group, &deps.interpreters, &trigger) {
         Ok(ws) => ws,

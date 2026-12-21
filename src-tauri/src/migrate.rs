@@ -176,6 +176,8 @@ fn read_legacy(files: &LegacyFiles) -> Result<Option<Legacy>, String> {
                 doc_url: str_of(v, "doc_url").map(str::to_string),
                 trigger: Trigger::All,
                 all_projects: false,
+                bot_trigger_keywords: Vec::new(),
+                notify_only: false,
             });
         }
     }
@@ -190,6 +192,8 @@ fn read_legacy(files: &LegacyFiles) -> Result<Option<Legacy>, String> {
                 trigger: Trigger::All,
                 chat_id,
                 all_projects: false,
+                bot_trigger_keywords: Vec::new(),
+                notify_only: false,
             });
         }
     }

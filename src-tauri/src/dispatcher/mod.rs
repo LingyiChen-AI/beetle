@@ -100,6 +100,29 @@ pub fn decide_all(
     if seen.seen(&msg.message_id) {
         return vec![Decision::Ignore("duplicate")];
     }
+    let group = msg.is_group.then(|| bot.groups.iter().find(|g| g.chat_id == msg.chat_id)).flatten();
+    // 「只用来发消息」的群：什么都不响应，只作为 --bot-send 的目标群
+    if group.is_some_and(|g| g.notify_only) {
+        return vec![Decision::Ignore("notify-only")];
+    }
+    // 其他机器人发的消息：机器人开了总开关、群已登记、命中本群关键词才触发；不走人员限制，也不会因此接入新群
+    if msg.from_bot {
+        if !bot.accept_bot_messages {
+            return vec![Decision::Ignore("bot-message")];
+        }
+        return match group {
+            Some(g) if g.bot_keyword_hit(&msg.text) => vec![Decision::Run(Job {
+                run_id: uuid::Uuid::new_v4().to_string(),
+                bot_id: bot.id.clone(),
+                msg: msg.clone(),
+                resume: None,
+                needs_onboard: false,
+                pr: None,
+            })],
+            Some(_) => vec![Decision::Ignore("bot-no-keyword")],
+            None => vec![Decision::Ignore("group-not-registered")],
+        };
+    }
     let mode = bot.trigger_mode;
     let links = if mode.accepts_pr_link() { pr_link::find_pr_links(&msg.text) } else { Vec::new() };
     let mentioned = msg.mentions_bot && mode.accepts_mention();
@@ -157,6 +180,7 @@ pub fn decide_all(
 /// 要先读出被引用的那条消息，从里面找 PR 链接（见 `append_quoted_prs`），再交给 `decide_all`。
 pub fn wants_quoted_prs(msg: &IncomingMessage, bot: &Bot) -> bool {
     msg.is_group
+        && !msg.from_bot
         && msg.mentions_bot
         && bot.trigger_mode.accepts_pr_link()
         && msg.parent_id.is_some()
@@ -252,6 +276,8 @@ mod tests {
             doc_url: None,
             trigger,
             all_projects: false,
+            bot_trigger_keywords: Vec::new(),
+            notify_only: false,
         }
     }
 
@@ -277,7 +303,52 @@ mod tests {
             root_id: None,
             create_time_ms: 0,
             mention_union_ids: vec![],
+            from_bot: false,
         }
+    }
+
+    fn bot_msg(mid: &str, chat: &str, text: &str) -> IncomingMessage {
+        IncomingMessage { from_bot: true, mentions_bot: false, sender_open_id: "bot".into(), sender_union_id: None, text: text.into(), ..msg(mid, chat, "bot") }
+    }
+
+    /// 其他机器人的消息：总开关 + 群已登记 + 命中本群关键词才跑；不走人员限制，不会接入新群。
+    #[test]
+    fn bot_messages_need_switch_registered_group_and_keyword() {
+        let mut alert = group("oc_alert", Trigger::Owner);
+        alert.bot_trigger_keywords = vec![" RPA 程序异常 ".into(), " ".into()];
+        let mut b = bot(vec![alert, group("oc_other", Trigger::All)], true);
+        let mut d = Dedupe::new(4096);
+        let card = "RPA 程序异常 · 示例应用\n程序问题\n· 点击失败";
+        assert_eq!(decide(&bot_msg("m1", "oc_alert", card), &b, None, &mut d), Decision::Ignore("bot-message"), "总开关关着不理");
+        b.accept_bot_messages = true;
+        let Decision::Run(job) = decide(&bot_msg("m2", "oc_alert", card), &b, None, &mut d) else { panic!("命中关键词应触发") };
+        assert!(!job.needs_onboard && job.pr.is_none() && job.msg.from_bot);
+        assert_eq!(decide(&bot_msg("m3", "oc_alert", "日报已生成"), &b, None, &mut d), Decision::Ignore("bot-no-keyword"));
+        assert_eq!(decide(&bot_msg("m4", "oc_other", card), &b, None, &mut d), Decision::Ignore("bot-no-keyword"), "关键词按群配置，别的群不触发");
+        assert_eq!(decide(&bot_msg("m5", "oc_new", card), &b, None, &mut d), Decision::Ignore("group-not-registered"), "不会因机器人消息接入新群");
+        assert_eq!(decide(&bot_msg("m2", "oc_alert", card), &b, None, &mut d), Decision::Ignore("duplicate"));
+        // 机器人 @ 了我们也只按关键词判断
+        let mut at = bot_msg("m6", "oc_other", "@bot 帮忙看看");
+        at.mentions_bot = true;
+        assert_eq!(decide(&at, &b, None, &mut d), Decision::Ignore("bot-no-keyword"));
+    }
+
+    /// 「只用来发消息」的群：@、PR 链接、机器人消息一律不理。
+    #[test]
+    fn notify_only_group_ignores_everything() {
+        let mut g = group("oc_n", Trigger::All);
+        g.notify_only = true;
+        g.bot_trigger_keywords = vec!["告警".into()];
+        let mut b = bot(vec![g], true);
+        b.accept_bot_messages = true;
+        b.trigger_mode = crate::store::config::TriggerMode::Both;
+        let mut d = Dedupe::new(4096);
+        assert_eq!(decide(&msg("m1", "oc_n", "ou_owner"), &b, Some("on_owner"), &mut d), Decision::Ignore("notify-only"));
+        let mut pr = msg("m2", "oc_n", "ou_u");
+        pr.text = "https://gitee.com/Example/demo-service/pulls/29".into();
+        pr.mentions_bot = false;
+        assert_eq!(decide(&pr, &b, None, &mut d), Decision::Ignore("notify-only"));
+        assert_eq!(decide(&bot_msg("m3", "oc_n", "告警"), &b, None, &mut d), Decision::Ignore("notify-only"));
     }
 
     #[test]

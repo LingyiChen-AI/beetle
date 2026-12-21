@@ -54,6 +54,8 @@ pub fn register_group(bot_id: &str, chat_id: &str, lark: &dyn LarkOps) -> Result
         doc_url,
         trigger: Trigger::Owner,
         all_projects: false,
+        bot_trigger_keywords: Vec::new(),
+        notify_only: false,
     };
     let mut registered: Option<Group> = None;
     let cfg = config::update(|cfg| {
@@ -194,6 +196,8 @@ mod tests {
                         doc_url: None,
                         trigger: Trigger::All,
                         all_projects: false,
+                        bot_trigger_keywords: Vec::new(),
+                        notify_only: false,
                     });
                     Ok(())
                 })

@@ -59,9 +59,21 @@ pub struct Group {
     /// 全部项目都可查，由 AI 按问题自行定位项目（`projects` 排在前面优先考虑）。私聊固定开启。
     #[serde(default)]
     pub all_projects: bool,
+    /// 其他机器人在本群发的消息包含任一关键词就触发（不用 @）；空 = 本群不因机器人消息触发。
+    /// 只在机器人开了 `accept_bot_messages` 时生效。旧配置没有这个字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bot_trigger_keywords: Vec<String>,
+    /// 只用来发消息：机器人在本群不响应任何消息（@、PR 链接、机器人消息都不理），只作为 `--bot-send` 的目标群。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_only: bool,
 }
 
 impl Group {
+    /// 机器人消息的文字是否命中本群的触发关键词（去掉空白后包含即可；关键词为空不算）。
+    pub fn bot_keyword_hit(&self, text: &str) -> bool {
+        self.bot_trigger_keywords.iter().map(|k| k.trim()).any(|k| !k.is_empty() && text.contains(k))
+    }
+
     /// 本次运行可见的项目：`(项目名, 项目, 是否本群常用)`。常用项目按勾选顺序在前；
     /// 开了 `all_projects` 时再按名称补上其余项目。配置里已不存在的项目名跳过。
     pub fn scope<'a>(&'a self, all: &'a BTreeMap<String, Project>) -> Vec<(&'a String, &'a Project, bool)> {
@@ -111,6 +123,10 @@ pub struct Bot {
     /// `extra_deny` 里的规则不受影响。旧配置没有这个字段。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_override: Vec<String>,
+    /// 接收其他机器人在群里发的消息（总开关，默认关）；哪些消息触发看各群的 `bot_trigger_keywords`。
+    /// 飞书应用需开通 `im:message.group_msg.include_bot:read`。旧配置没有这个字段。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accept_bot_messages: bool,
 }
 
 /// 新机器人的默认技能列表。
@@ -140,6 +156,7 @@ impl Bot {
             model: None,
             reply_card: false,
             allow_override: Vec::new(),
+            accept_bot_messages: false,
         }
     }
 

@@ -44,6 +44,8 @@ pub struct TriggerInfo {
     pub sender_open_id: String,
     /// 客户端按 union_id 判定的「触发人是机器人主人」。
     pub is_owner: bool,
+    /// 触发消息是其他机器人发的（命中群的触发关键词）。
+    pub from_bot: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -301,7 +303,9 @@ fn deny_section(deny: &[String]) -> String {
 /// `projects` / `dbs` 按本次可查的项目（`Group::scope`）生成：本群常用项目在前，开了「全部项目」时含全部项目；
 /// `dbs` 是这些项目关联的数据源（数组，见 `runtime_dbs`），每个项目的 `dbs` 也展开成同样的对象数组。
 /// `preferred_projects` 是本群常用项目，`all_projects` 表示由 AI 按问题自行定位项目。
-fn runtime_value(cfg: &AppConfig, group: &Group, trigger: &TriggerInfo, reply_files_dir: &Path) -> Value {
+/// `bot_id` / `bot_groups` 给 `beetle --bot-send` 用：只能发到本机器人登记的群（`notify_only` 的群就是专门用来发消息的）。
+/// `skill_state_dir` 是本机技能跨运行保存自己状态的地方（每个技能用自己名字的子目录），agy / Codex 已放行。
+fn runtime_value(cfg: &AppConfig, bot: &Bot, group: &Group, trigger: &TriggerInfo, reply_files_dir: &Path) -> Value {
     let mut projects = serde_json::Map::new();
     let mut aliases: Vec<&String> = Vec::new();
     let mut preferred: Vec<&String> = Vec::new();
@@ -330,7 +334,16 @@ fn runtime_value(cfg: &AppConfig, group: &Group, trigger: &TriggerInfo, reply_fi
         "trigger_message_id": trigger.message_id,
         "trigger_sender_open_id": trigger.sender_open_id,
         "trigger_is_owner": trigger.is_owner,
+        "trigger_from_bot": trigger.from_bot,
+        "bot_id": bot.id,
+        "bot_groups": bot.groups.iter().map(|g| json!({"chat_id": g.chat_id, "name": g.name, "notify_only": g.notify_only})).collect::<Vec<_>>(),
+        "skill_state_dir": fwd(&skill_state_dir()),
     })
+}
+
+/// 本机技能跨运行保存状态的目录（每个技能用自己名字的子目录）。
+pub fn skill_state_dir() -> PathBuf {
+    paths::data_dir().join("skill-state")
 }
 
 /// 把启用的技能和 `_shared` 复制到 `<root>`，SKILL.md 里的占位符渲染掉。先清空 `<root>`，所以停用的技能会被删掉。
@@ -450,7 +463,7 @@ pub fn prepare(
     let files_dir = reply_files_dir(&runtime_json);
     write_file(
         &runtime_json,
-        &serde_json::to_string_pretty(&runtime_value(cfg, group, trigger, &files_dir))
+        &serde_json::to_string_pretty(&runtime_value(cfg, bot, group, trigger, &files_dir))
             .map_err(|e| format!("序列化运行时配置失败：{e}"))?,
     )?;
     Ok(PreparedWorkspace { dir, runtime_json })
@@ -571,10 +584,13 @@ mod tests {
             doc_url: Some("https://x.feishu.cn/docx/abc".into()),
             trigger: Trigger::Owner,
             all_projects: false,
+            bot_trigger_keywords: Vec::new(),
+            notify_only: false,
         };
-        let bot = Bot::new_default("b1", "机器人", "cli_x");
+        let mut bot = Bot::new_default("b1", "机器人", "cli_x");
+        bot.groups.push(group.clone());
         let interp = Interpreters { python: PathBuf::from("C:\\Py\\python.exe"), node: PathBuf::from("node") };
-        let trig = TriggerInfo { run_id: "run_1".into(), message_id: "om_1".into(), sender_open_id: "ou_bot_ns".into(), is_owner: true };
+        let trig = TriggerInfo { run_id: "run_1".into(), message_id: "om_1".into(), sender_open_id: "ou_bot_ns".into(), is_owner: true, from_bot: false };
         (cfg, bot, group, interp, trig)
     }
 
@@ -821,6 +837,11 @@ mod tests {
         assert_eq!(rt["trigger_message_id"], "om_1");
         assert_eq!(rt["trigger_sender_open_id"], "ou_bot_ns");
         assert_eq!(rt["trigger_is_owner"], true);
+        assert_eq!(rt["trigger_from_bot"], false);
+        assert_eq!(rt["bot_id"], bot.id.as_str(), "--bot-send 靠它找到当前机器人");
+        assert_eq!(rt["bot_groups"][0]["chat_id"], bot.groups[0].chat_id.as_str());
+        assert_eq!(rt["bot_groups"][0]["notify_only"], false);
+        assert_eq!(rt["skill_state_dir"], skill_state_dir().to_string_lossy().replace('\\', "/"));
         assert_eq!(rt["code_root"], paths::code_cache_dir().to_string_lossy().replace('\\', "/"));
         assert!(rt.get("requests_dir").is_none() && rt.get("sql_window").is_none(), "sql-window 相关字段已移除");
         assert_eq!(rt["review_state_dir"], paths::data_dir().join("pr-reviews").to_string_lossy().replace('\\', "/"));

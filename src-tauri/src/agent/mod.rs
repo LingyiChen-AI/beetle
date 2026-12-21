@@ -182,6 +182,8 @@ pub struct PromptContext {
     pub followup: Option<String>,
     /// 客户端追加的说明（可信文本，不是群消息），放在 JSON 数据块之后，如分身的口吻要求。
     pub extra: Option<String>,
+    /// 触发消息是其他机器人发的（命中群的触发关键词），写进运行时配置的 `trigger_from_bot`。
+    pub from_bot: bool,
 }
 
 /// 生成给 Agent 的 prompt。群里的消息全部放进 JSON 块（字符串被转义），
@@ -252,6 +254,7 @@ mod tests {
             pr_url: None,
             followup: None,
             extra: None,
+            from_bot: false,
         }
     }
 
