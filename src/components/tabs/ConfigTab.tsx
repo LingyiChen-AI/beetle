@@ -291,18 +291,24 @@ export default function ConfigTab({
             />
             {form.accept_bot_messages && (
               <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 5 }}>
-                需要飞书应用开通「获取群组中用户和机器人消息」（im:message.group_msg.include_bot:read）权限并发布版本；用「只用来发消息」的群发通知并 @ 人时还要能读取群成员
+                需要飞书应用开通接收群里其他机器人消息的权限（权限管理里搜「机器人发送的消息」或「group_bot_msg」）；往「只用来发消息」的群发通知并 @ 人，还要开通「获取群成员」（im:chat.members:read）。开通后都要发布版本
                 {form.app_id && (
                   <>
                     {" · "}
                     <button
                       type="button"
                       className="lnk"
-                      onClick={() =>
-                        void openUrl(`https://open.feishu.cn/app/${form.app_id}/auth?q=im:message.group_msg.include_bot:read&op_from=openapi&token_type=tenant`)
-                      }
+                      onClick={() => void openUrl(`https://open.feishu.cn/app/${form.app_id}/auth?q=group_bot_msg&op_from=openapi&token_type=tenant`)}
                     >
-                      去开通
+                      开通收机器人消息
+                    </button>
+                    {" · "}
+                    <button
+                      type="button"
+                      className="lnk"
+                      onClick={() => void openUrl(`https://open.feishu.cn/app/${form.app_id}/auth?q=im:chat.members:read&op_from=openapi&token_type=tenant`)}
+                    >
+                      开通读群成员
                     </button>
                   </>
                 )}

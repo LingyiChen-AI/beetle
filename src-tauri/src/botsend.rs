@@ -5,7 +5,8 @@
 //!
 //! - 机器人取运行时配置（环境变量 `BEETLE_RUNTIME`）里的 `bot_id`，凭据由客户端自己从系统凭据库读，不经过 Agent。
 //! - **只能发到这个机器人登记过的群**（客户端配置为准，不信运行时配置里的群列表），不是就拒绝，防止乱发。
-//! - @ 人按姓名在目标群成员里找 open_id（应用要能读群成员）；找不到就在正文前写「@姓名（未在群里找到）」，不中断。
+//! - @ 人按姓名在目标群成员里找 open_id（应用要开 `im:chat.members:read` 或 `im:chat:readonly`，否则飞书报 99991672）；
+//!   找不到或读不了成员时正文前写「@姓名」，不中断，并在输出的「[注意]」里分清是「读不了群成员」还是「群成员里没有」。
 //! - 成功打印「已发送到群「…」：<message_id>」；失败退出码非 0，标准错误是中文原因。
 
 use crate::feishu::transport::{Client, Config};
@@ -79,7 +80,7 @@ pub fn build_post(text: &str, found: &[(String, String)], missing: &[String]) ->
     if !found.is_empty() || !missing.is_empty() {
         let mut line: Vec<Value> = found.iter().map(|(id, _)| json!({"tag": "at", "user_id": id})).collect();
         for m in missing {
-            line.push(json!({"tag": "text", "text": format!(" @{m}（未在群里找到）")}));
+            line.push(json!({"tag": "text", "text": format!(" @{m}")}));
         }
         content.push(Value::Array(line));
     }
@@ -131,13 +132,15 @@ fn run() -> Result<String, String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("初始化失败：{e}"))?;
     rt.block_on(async {
         let mut notes = Vec::new();
+        let mut members_failed = false;
         let (found, missing) = if input.at.is_empty() {
             (Vec::new(), Vec::new())
         } else {
             match client.chat_members(&group.chat_id).await {
                 Ok(members) => match_members(&input.at, &members),
                 Err(e) => {
-                    notes.push(format!("读群成员失败（{e}），@ 改成写名字"));
+                    members_failed = true;
+                    notes.push(format!("读不了群成员，没能真正 @ 到 {}（正文里写了名字）。原因：{e}", input.at.join("、")));
                     (Vec::new(), input.at.clone())
                 }
             }
@@ -145,8 +148,8 @@ fn run() -> Result<String, String> {
         let post = build_post(&input.text, &found, &missing);
         let id = client.send_to_chat(&group.chat_id, "post", post).await?;
         let mut line = format!("已发送到群「{}」：{}", group.name, id.unwrap_or_default());
-        if !missing.is_empty() {
-            notes.push(format!("没在群里找到：{}（正文里写了名字，没能真正 @ 到）", missing.join("、")));
+        if !missing.is_empty() && !members_failed {
+            notes.push(format!("群成员里没有：{}（正文里写了名字，没能真正 @ 到；看看名字是不是写错了）", missing.join("、")));
         }
         for n in notes {
             line.push_str(&format!("\n[注意] {n}"));
@@ -212,7 +215,7 @@ mod tests {
         let p = build_post("**问题**：x\n[单子](https://example.test/1)", &[("ou_1".into(), "张三".into())], &["王五".into()]);
         let c = &p["zh_cn"]["content"];
         assert_eq!(c[0][0], json!({"tag": "at", "user_id": "ou_1"}));
-        assert_eq!(c[0][1]["text"], " @王五（未在群里找到）");
+        assert_eq!(c[0][1]["text"], " @王五", "@ 不到的人只写名字，不在群消息里写排查用的说明");
         assert_eq!(c[1][0]["tag"], "md");
         assert!(c[1][0]["text"].as_str().unwrap().contains("[单子](https://example.test/1)"));
         let plain = build_post("hi", &[], &[]);

@@ -477,7 +477,7 @@ impl Client {
         self.send_content(&format!("{api}/open-apis/im/v1/messages?receive_id_type=chat_id"), body).await
     }
 
-    /// 群成员（open_id, 名字），翻页取全。需要应用有读取群成员的权限（如 `im:chat.members:read`）。
+    /// 群成员（open_id, 名字），翻页取全。需要应用开通 `im:chat.members:read` / `im:chat:readonly` 之一（否则 99991672）。
     pub async fn chat_members(&self, chat_id: &str) -> Result<Vec<(String, String)>, String> {
         if !valid_message_id(chat_id) {
             return Err("群 ID 不合法".into());
@@ -646,15 +646,24 @@ async fn request_json<T: DeserializeOwned>(
         format!("{operation}{reason}")
     })?;
     if !response.status().is_success() {
-        return Err(format!(
-            "{operation}失败（HTTP {}）",
-            response.status().as_u16()
-        ));
+        let status = response.status().as_u16();
+        // 飞书的 4xx 响应体里有 {code, msg}（如 99991672 缺权限并列出要开的权限），带出来才知道怎么处理
+        let detail = response.text().await.ok().and_then(|t| feishu_error_detail(&t)).unwrap_or_default();
+        return Err(format!("{operation}失败（HTTP {status}）{detail}"));
     }
     response
         .json()
         .await
         .map_err(|_| format!("{operation}返回内容无法解析"))
+}
+
+/// 飞书错误响应体 `{code, msg}` → 「：飞书错误码 N，原因」；缺权限（99991672）时点明是应用没开权限。不是这种格式返回 None。
+fn feishu_error_detail(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let code = v.get("code")?.as_i64()?;
+    let msg: String = v.get("msg").and_then(|m| m.as_str()).unwrap_or_default().chars().take(200).collect();
+    let hint = if code == 99991672 { "（飞书应用缺少权限，按提示开通后发布版本）" } else { "" };
+    Some(format!("：飞书错误码 {code}{hint}，{msg}"))
 }
 
 fn check_code(code: i64, operation: &str) -> Result<(), String> {
@@ -1299,6 +1308,19 @@ mod tests {
         payload["event"]["message"]["chat_type"] = json!("group");
         payload["event"]["sender"]["sender_type"] = json!("system");
         assert!(parse_event(&serde_json::to_vec(&payload).unwrap(), "ou_bot", "cli_test").unwrap().is_none());
+    }
+
+    /// 飞书 4xx 的响应体要带出错误码和原因：缺权限时点明，原因截断到 200 字；不是飞书格式不追加。
+    #[test]
+    fn feishu_error_detail_explains_missing_scope() {
+        let body = r#"{"code":99991672,"msg":"Access denied. One of the following scopes is required: [im:chat:readonly, im:chat.members:read]."}"#;
+        let d = feishu_error_detail(body).unwrap();
+        assert!(d.starts_with("：飞书错误码 99991672（飞书应用缺少权限"), "{d}");
+        assert!(d.contains("im:chat.members:read"), "{d}");
+        let long = format!(r#"{{"code":1,"msg":"{}"}}"#, "长".repeat(500));
+        assert_eq!(feishu_error_detail(&long).unwrap().chars().filter(|c| *c == '长').count(), 200);
+        assert_eq!(feishu_error_detail("<html>bad gateway</html>"), None);
+        assert_eq!(feishu_error_detail(r#"{"msg":"x"}"#), None);
     }
 
     /// 告警卡片（真实结构，内容换成示例值）：标题、字段、备注里的运行编号、`a` 元素里的下载链接都要拿到。
