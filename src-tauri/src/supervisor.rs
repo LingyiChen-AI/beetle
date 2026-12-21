@@ -12,7 +12,7 @@
 //! 排队中被取消的任务不会执行，直接回 `CANCELLED` 文案并把记录标为已取消。
 //! 「处理中」表情在入队时加，任务从任何路径结束时统一移除。
 //! 只有机器人主人能让机器人接入新群（`decide_all` 判断），自动接入的群默认仅主人可触发。
-//! 代码审查机器人（模板 `code-review`）：群里贴 PR 链接也能触发（每个链接一次运行，同一 PR 10 分钟内不重复审）；
+//! 代码审查机器人（模板 `code-review`）：群里贴 PR 链接也能触发（每个链接一次运行，同一 PR 审查进行中不重复开审，审完可马上复审）；
 //! 最终回复按约定 JSON 解析，渲染成飞书卡片回复并保存本轮结果（下一轮增量复审用），解析不了退回发纯文本。
 //! 所有配置写入都走 `config::update`（进程级锁内重读 → 修改 → 保存），不会和界面的保存互相覆盖。
 //! 客户端启动时（`Supervisor::new`）把上次遗留的排队 / 运行中记录标为失败「客户端退出，运行中断」，并清理 30 天前的记录与原始日志。
@@ -257,7 +257,7 @@ struct BotShared {
     stopped: AtomicBool,
     failures: AtomicU32,
     dedupe: Mutex<Dedupe>,
-    /// 同一 PR 10 分钟内只审一次（贴 PR 链接触发时用）。运行没成功会放开。
+    /// 同一 PR 审查进行中不重复开审（贴 PR 链接触发时用）。运行结束就放开。
     prs: Mutex<PrDedupe>,
     /// 已提交、还没结束的运行 id。`stop` 在这把锁内置 `stopped`，`submit` 在这把锁内检查 `stopped` 并入队，
     /// 保证 stop 之后不会再有新运行入队，且 stop 时取到的 id 都已在队列里。
@@ -734,7 +734,7 @@ impl Inner {
                 Decision::ReplyOnly(text) => self.spawn_reply(shared, &msg.message_id, text),
                 Decision::RecentPr { url, run_id } => {
                     let running = lock(&shared.active).contains(&run_id);
-                    log(format!("消息 {} 里的 PR {url} 10 分钟内已审过 / 正在审，不重复审查", msg.message_id));
+                    log(format!("消息 {} 里的 PR {url} 正在审，不重复审查", msg.message_id));
                     self.spawn_reply(shared, &msg.message_id, copy::pr_recent_reply(&url, running));
                 }
                 Decision::Run(job) => {
@@ -830,14 +830,9 @@ impl Inner {
             }
             // 所有结束路径（正常结束、排队中取消、接入失败、执行器 panic）都在这里统一移除表情。
             clear_reaction(&shared, &run_id, &mid).await;
-            // 贴链接触发的审查没成功（失败、超时、取消）：放开这个 PR，允许马上重贴重审
-            if let Some(k) = pr_key
-                && let Some(inner) = weak.upgrade()
-            {
-                let ok = matches!(inner.deps.runner.store.get_run(&run_id), Ok(Some((r, _))) if r.status == RunStatus::Replied);
-                if !ok {
-                    lock(&shared.prs).release(&k, &run_id);
-                }
+            // 贴链接触发的审查结束（不管成功与否）：放开这个 PR，允许马上重贴复审；只在审查进行中拦住重复触发
+            if let Some(k) = pr_key {
+                lock(&shared.prs).release(&k, &run_id);
             }
         });
     }

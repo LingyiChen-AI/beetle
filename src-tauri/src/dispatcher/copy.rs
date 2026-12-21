@@ -15,9 +15,9 @@ pub const ONBOARDED: &str = "已接入本群。";
 /// 只认 PR 链接的机器人被 @ 了但消息里没有 PR 链接。
 pub const PR_LINK_HINT: &str = "把 Gitee / GitHub 的 PR 链接发到群里，我会自动审查，不用 @ 我。";
 pub const PR_REVIEWING: &str = "这个 PR 正在审查，结果会回复在之前那条消息下：{url}";
-pub const PR_RECENTLY_REVIEWED: &str = "这个 PR 刚审过（10 分钟内不重复审查），结果见之前的回复：{url}";
+pub const PR_RECENTLY_REVIEWED: &str = "这个 PR 刚审完，结果见之前的回复：{url}，要复审再发一次链接。";
 
-/// 同一 PR 窗口期内再贴时的回复：那次运行还没结束说「正在审」，结束了说「刚审过」。
+/// 同一 PR 审查进行中再贴时的回复：还在跑说「正在审」；刚结束、还没来得及放开（极短的间隙）说「刚审完」。
 pub fn pr_recent_reply(url: &str, running: bool) -> String {
     let t = if running { PR_REVIEWING } else { PR_RECENTLY_REVIEWED };
     t.replace("{url}", url)
@@ -78,7 +78,7 @@ mod tests {
     fn pr_recent_reply_distinguishes_running_and_done() {
         let u = "https://gitee.com/example/demo-service/pulls/29";
         assert_eq!(pr_recent_reply(u, true), format!("这个 PR 正在审查，结果会回复在之前那条消息下：{u}"));
-        assert_eq!(pr_recent_reply(u, false), format!("这个 PR 刚审过（10 分钟内不重复审查），结果见之前的回复：{u}"));
+        assert_eq!(pr_recent_reply(u, false), format!("这个 PR 刚审完，结果见之前的回复：{u}，要复审再发一次链接。"));
     }
 
     #[test]

@@ -1020,7 +1020,7 @@ fn pr_message(mid: &str, text: &str) -> IncomingMessage {
     m
 }
 
-/// 群里贴 PR 链接（不 @）→ 审查 → 卡片回复；本轮结果按 PR 保存；10 分钟内再贴同一个 PR 只回一句。
+/// 群里贴 PR 链接（不 @）→ 审查 → 卡片回复；本轮结果按 PR 保存；审完再贴同一个 PR 马上复审。
 #[tokio::test]
 async fn pr_link_triggers_review_card_and_saves_state() {
     let h = harness_with(
@@ -1056,12 +1056,14 @@ async fn pr_link_triggers_review_card_and_saves_state() {
     let state = std::fs::read_to_string(review_card::state_path(&pr)).expect("本轮结果已保存");
     assert!(state.contains("判重查询走了从库"));
 
-    // 同一 PR 再贴：不再审，回「刚审过」（等第一次运行彻底收尾：表情移除在移出活动列表之后）
+    // 审完后同一 PR 再贴：没有冷却期，马上复审（等第一次运行彻底收尾：表情移除在放开 PR 之前）
     until("表情被移除", || t.log().iter().any(|l| l.starts_with("reaction- om_1"))).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     t.msg(pr_message("om_2", REVIEW_PR));
-    until("回复刚审过", || !t.replies_to("om_2").is_empty()).await;
-    assert_eq!(t.replies_to("om_2"), vec![copy::pr_recent_reply(REVIEW_PR, false)]);
-    assert!(h.run_for("om_2").is_none(), "不重复审查");
+    until("复审发出卡片", || t.cards.lock().unwrap().len() >= 2).await;
+    assert_eq!(t.cards.lock().unwrap()[1].0, "om_2");
+    assert!(h.run_for("om_2").is_some(), "审完可以马上复审");
+    assert!(t.replies_to("om_2").is_empty(), "不回「刚审过」");
     // 普通聊天（没 @、没链接）不触发
     t.msg(pr_message("om_3", "今天发版吗"));
     tokio::time::sleep(Duration::from_millis(200)).await;

@@ -98,7 +98,8 @@ pub fn find_pr_links(text: &str) -> Vec<PrRef> {
     out
 }
 
-/// 同一 PR 在窗口期（默认 10 分钟）内只审一次：记下每个 PR 最近一次开审的运行 id。
+/// 同一 PR 审查进行中不重复开审：记下每个 PR 正在审的运行 id，运行结束（不管成功与否）就 `release`。
+/// 窗口期（10 分钟）只是兜底：万一没放开，过期也会自动失效。
 pub struct PrDedupe {
     window: Duration,
     clock: Box<dyn Fn() -> Instant + Send + Sync>,

@@ -246,7 +246,7 @@ export default function ConfigTab({
             </div>
             {(form.trigger_mode ?? "mention") !== "mention" && (
               <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 5 }}>
-                群里任何消息带 Gitee / GitHub 的 PR 链接就会审查，同一 PR 10 分钟内不重复审；需要飞书应用开通「获取群组中所有消息」权限并发布版本，否则不 @ 的消息收不到
+                群里任何消息带 Gitee / GitHub 的 PR 链接就会审查，同一 PR 正在审时不重复开审，审完再发链接即可复审；需要飞书应用开通「获取群组中所有消息」权限并发布版本，否则不 @ 的消息收不到
                 {form.app_id && (
                   <>
                     {" · "}
