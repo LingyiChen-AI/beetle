@@ -218,8 +218,8 @@ describe("技能中心", () => {
     description: "在自己的会话里查 bug",
     version: "1.0.0",
     requires: ["python", "node", "lark_cli", "git"],
-    installed: { claude: null, codex: null, agy: null },
-    update_available: { claude: false, codex: false, agy: false },
+    installed: { claude: null, codex: null, agy: null, dsh: null },
+    update_available: { claude: false, codex: false, agy: false, dsh: false },
     ...over,
   });
   const env = () => [
@@ -239,7 +239,7 @@ describe("技能中心", () => {
 
   test("列表渲染：显示名、版本、说明、依赖（缺的标红）、安装状态", async () => {
     setHandlers({
-      catalog_list: [entry({ installed: { claude: "0.9.0", codex: "1.0.0", agy: null }, update_available: { claude: true, codex: false, agy: false } })],
+      catalog_list: [entry({ installed: { claude: "0.9.0", codex: "1.0.0", agy: null, dsh: null }, update_available: { claude: true, codex: false, agy: false, dsh: false } })],
     });
     renderPage();
     const card = await screen.findByTestId("catalog-bug-hunt");
@@ -299,7 +299,7 @@ describe("技能中心", () => {
   test("按位置卸载调用 catalog_uninstall；更新调用 catalog_install 单个位置；卸载失败就近显示", async () => {
     let failUninstall = false;
     setHandlers({
-      catalog_list: [entry({ installed: { claude: "0.9.0", codex: "1.0.0", agy: null }, update_available: { claude: true, codex: false, agy: false } })],
+      catalog_list: [entry({ installed: { claude: "0.9.0", codex: "1.0.0", agy: null, dsh: null }, update_available: { claude: true, codex: false, agy: false, dsh: false } })],
       catalog_install: undefined,
       catalog_uninstall: () => (failUninstall ? Promise.reject("Codex：bug-hunt 不是本客户端安装的，不能卸载") : undefined),
     });
@@ -338,7 +338,7 @@ describe("技能中心", () => {
     "logo.png": { content: null, binary: true },
   };
   const detailHandlers = (extra: Record<string, unknown> = {}) => ({
-    catalog_list: [entry({ installed: { claude: "0.9.0", codex: null, agy: null }, update_available: { claude: true, codex: false, agy: false } })],
+    catalog_list: [entry({ installed: { claude: "0.9.0", codex: null, agy: null, dsh: null }, update_available: { claude: true, codex: false, agy: false, dsh: false } })],
     catalog_files: FILES,
     catalog_read_file: (a: Record<string, unknown>) => {
       const c = CONTENT[a.path as string];

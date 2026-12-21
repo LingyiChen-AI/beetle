@@ -616,12 +616,13 @@ export const migrateLegacy = (stopBridge: boolean) =>
 
 export const importLocalSkill = (dir: string) => invoke<SkillInfo>("import_local_skill", { dir });
 
-// ───────────── 技能中心（src-tauri/src/catalog.rs）：本产品自己做的技能，安装到本机 Claude Code / Codex ─────────────
-export type SkillTarget = "claude" | "codex" | "agy";
+// ───────────── 技能中心（src-tauri/src/catalog.rs）：本产品自己做的技能，安装到本机 Claude Code / Codex / Antigravity / dsh ─────────────
+export type SkillTarget = "claude" | "codex" | "agy" | "dsh";
 export const SKILL_TARGETS: { id: SkillTarget; label: string }[] = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
   { id: "agy", label: "Antigravity" },
+  { id: "dsh", label: "DeepSeek（dsh）" },
 ];
 export interface CatalogEntry {
   name: string;

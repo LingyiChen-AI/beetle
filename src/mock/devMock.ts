@@ -110,8 +110,8 @@ const catalog: CatalogEntry[] = [
     description: "在自己的 Claude Code / Codex / Antigravity 会话里说「帮我查这个 bug」：读群聊上下文、同步最新 release 代码、按关联的数据源只读查库、给出根因与修复建议，可追加到飞书文档",
     version: "1.0.0",
     requires: ["python", "node", "lark_cli", "git"],
-    installed: { claude: "0.9.0", codex: null, agy: null },
-    update_available: { claude: true, codex: false, agy: false },
+    installed: { claude: "0.9.0", codex: null, agy: null, dsh: null },
+    update_available: { claude: true, codex: false, agy: false, dsh: false },
   },
   {
     name: "code-review",
@@ -119,8 +119,8 @@ const catalog: CatalogEntry[] = [
     description: "在自己的 Claude Code / Codex / Antigravity 会话里说「review 一下这个 PR <链接>」：拉取 PR、同步代码到 PR 最新提交、用 ocr 挑文件和规则逐文件审查，对照上一轮结果增量复审",
     version: "1.0.0",
     requires: ["python", "git", "ocr"],
-    installed: { claude: null, codex: null, agy: null },
-    update_available: { claude: false, codex: false, agy: false },
+    installed: { claude: null, codex: null, agy: null, dsh: null },
+    update_available: { claude: false, codex: false, agy: false, dsh: false },
   },
 ];
 
@@ -1124,7 +1124,7 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       return delay({ path, size: content?.length ?? 2048, content, binary: content === null, too_large: false });
     }
     case "catalog_refresh_config":
-      return delay(catalog.reduce((n, c) => n + (c.installed.claude ? 1 : 0) + (c.installed.codex ? 1 : 0) + (c.installed.agy ? 1 : 0), 0));
+      return delay(catalog.reduce((n, c) => n + (c.installed.claude ? 1 : 0) + (c.installed.codex ? 1 : 0) + (c.installed.agy ? 1 : 0) + (c.installed.dsh ? 1 : 0), 0));
     case "import_local_skill": {
       const name = String(a.dir).split(/[\\/]/).pop() || "local-skill";
       const s = { name, display_name: name, description: "从本地目录导入的技能", requires: [], builtin: false };
