@@ -110,6 +110,18 @@ pub(crate) fn set_test_timeout_secs(secs: Option<u64>) {
     TEST_TIMEOUT_SECS.with(|c| c.set(secs));
 }
 
+/// 工作区以外、技能脚本要读写的本机目录：代码缓存、上一轮审查结果、飞书项目工单清单、多维表格索引
+/// （都写在运行时配置里）。agy / Codex 只能访问工作区和 `--add-dir` 放行的目录：漏了审查结果目录时
+/// agy 读上一轮是 Permission denied，每轮都退化成全量首审、结论每轮不同（xcode-rs PR #2，2026-12-21）。
+pub(crate) fn agent_extra_dirs(cfg: &AppConfig) -> Vec<PathBuf> {
+    vec![
+        cfg.code_cache_dir(),
+        crate::review_card::state_root(),
+        workspace::meegle_index_dir(),
+        crate::bitable::index_dir(),
+    ]
+}
+
 fn run_timeout(bot: &Bot) -> Duration {
     #[cfg(test)]
     if let Some(s) = TEST_TIMEOUT_SECS.with(|c| c.get()) {
@@ -272,7 +284,7 @@ async fn execute<F: Fn(&StepRecord)>(
     };
     // 本次运行的运行时配置（和 Codex 的最终回复文件）在函数返回时删掉，同群并发的运行各用各的
     let _runtime_cleanup = RuntimeCleanup(ws.runtime_json.clone());
-    let extra_writable_dirs = vec![cfg.code_cache_dir()];
+    let extra_writable_dirs = agent_extra_dirs(cfg);
     for d in &extra_writable_dirs {
         if let Err(e) = std::fs::create_dir_all(d) {
             return Outcome::Failed(format!("创建目录 {} 失败：{e}", d.display()));

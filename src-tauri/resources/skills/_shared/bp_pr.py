@@ -433,11 +433,20 @@ def state_path(rt, pr):
 
 
 def load_state(rt, pr):
-    """上一轮的结果 dict；没有或文件坏了返回 None。"""
+    """上一轮的结果 dict；没有或文件坏了返回 None。
+    文件在但读不了（如 agy 没放行这个目录时的 Permission denied）不能当成「没有上一轮」：
+    那样每轮都退化成全量首审、结论每轮不同，所以明确报错。"""
     p = state_path(rt, pr)
     try:
-        return json.loads(p.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+        text = p.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise PrError(f"上一轮审查记录 {p.as_posix()} 存在但读不了（{e.strerror or e}），"
+                      "不要当成首轮审查；把这句原样写进结论，请机器人主人检查客户端版本", EXIT_API)
+    try:
+        return json.loads(text)
+    except ValueError:
         return None
 
 

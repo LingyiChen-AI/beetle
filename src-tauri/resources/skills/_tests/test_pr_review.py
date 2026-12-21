@@ -339,6 +339,28 @@ def test_review_state_save_and_get_roundtrip(tmp_path):
     assert not list(p.parent.glob("*.tmp"))
 
 
+def test_review_state_unreadable_is_error_not_first_round(tmp_path, monkeypatch):
+    """agy 没放行状态目录时读文件是 Permission denied：不能静默当成「无上一轮」（否则每轮全量首审、结论每轮不同）。"""
+    rt = {"review_state_dir": str(tmp_path / "reviews")}
+    pr = bp.parse_pr_url(GITEE_URL)
+    bp.save_state(rt, pr, RESULT)
+    real = Path.read_text
+
+    def deny(self, *a, **k):
+        if self.name == "29.json":
+            raise PermissionError(13, "Permission denied")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", deny)
+    with pytest.raises(bp.PrError) as e:
+        bp.load_state(rt, pr)
+    assert "存在但读不了" in str(e.value) and "不要当成首轮审查" in str(e.value)
+    out, err = io.StringIO(), io.StringIO()
+    code = bp.state_main(["get", "--url", GITEE_URL], load_runtime=lambda: rt, out=out, err=err)
+    assert code == bp.EXIT_API and bp.NO_PREVIOUS not in out.getvalue()
+    assert "存在但读不了" in err.getvalue()
+
+
 def test_review_state_main_get_save_and_validation(tmp_path):
     rt = {"review_state_dir": str(tmp_path / "reviews")}
 

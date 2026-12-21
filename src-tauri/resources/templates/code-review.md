@@ -42,12 +42,23 @@ PR 所在仓库和上面某个项目的仓库地址一致时，脚本会自动�
 5. **读上一轮审查结果**
    - `{{PYTHON}} {{SKILLS_DIR}}/pr-review/scripts/pr_review_state.py get --url <PR链接>`
    - 输出「无上一轮审查记录」就是第一次审；否则是上一轮的 JSON（含 `findings` 和当时的 `head_sha`）。
+   - 输出「[失败] 上一轮审查记录 … 存在但读不了」时**不是第一次审**：把这句原样写在 `conclusion` 第一句，再按第一次审的范围审，
+     不要在结论里写「无上一轮记录、按首轮建档」。
+   - **定审查范围**（有上一轮、且第 3 步代码同步成功时）：在代码目录跑 `git merge-base --is-ancestor <上一轮 head_sha> HEAD`。
+     - 退出码 0（上一轮的提交还在，作者是往后追加的）→ **增量复审**：这一轮的新发现只看上一轮之后作者自己的提交，
+       文件清单用 `git --no-pager log --no-merges --name-only --format= <上一轮 head_sha>..HEAD`（去重后和 `reviewable_files` 取交集），
+       每个文件的改动用 `git --no-pager log -p --no-merges --no-color <上一轮 head_sha>..HEAD -- "<路径>"`。
+       合并目标分支带进来的改动不是这个 PR 写的，不审；上一轮已经审过、这一轮没再改的代码**不再挑新问题**——反复在旧代码里挑出新问题会让作者永远改不完。
+       `coverage.total` 只算这一轮要审的文件，`conclusion` 里写明「增量复审：上一轮 <短 sha> 之后 N 个提交、M 个文件」。
+     - 退出码非 0（rebase / 强推，上一轮的提交不在了）或上一轮没有 `head_sha` → 按第一次审的范围全量审，结论里说明原因。
+     - 这一轮没有新提交（`head_sha` 相同）→ 不审新代码，只核对上一轮的发现。
    - 有上一轮时逐条核对上一轮的每个发现：这一轮代码里还在 → `status` 写 `carried`；已经改掉 → `resolved`；这一轮新发现的 → `new`。
      上一轮的 `head_sha` 和这一轮相同（代码没更新）时，上一轮的发现都算 `carried`，再补充新发现。
    - **判 `resolved` 不能只验上一轮举的例子**：作者常常只针对点名的那几个例子改。要按第 6 步「规则匹配类代码」的做法，对修复后的代码重新做一轮完整的反例验证，
      同一类问题还有残留就判 `carried`，并在 `text` 里列出全部残留的说法 / 输入。
    - 复审时除了新提交本身，还要核对新提交有没有把这个 PR 原本要修的问题（PR 描述、提交信息里提到的缺陷）重新改坏。
 6. **逐个文件审查**
+   - 增量复审时只审第 5 步定下的文件、用第 5 步的命令取改动（新提交里改到的函数需要上下文时再看完整 diff）；第一次审时：
    - 对 `reviewable_files` 里的每个文件，在代码目录下取 diff：
      `git --no-pager diff --no-ext-diff --no-textconv --no-color <merge_base>..HEAD -- "<路径>"`；
      diff 很长时加 `--output=<当前目录绝对路径>/reports/pr/<文件名>.diff` 写到文件，再用 Read 分段读完。

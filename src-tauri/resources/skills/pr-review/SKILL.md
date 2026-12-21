@@ -45,4 +45,7 @@ ocr delegate rule    --repo <目录> --from origin/<target_branch> --to HEAD -f 
 ```
 
 - 输出「无上一轮审查记录」= 第一次审；否则是上一轮的结果 JSON（`findings`、`coverage`、当时的 `head_sha`、`saved_at`）。
+- 输出「[失败] 上一轮审查记录 … 存在但读不了」（退出码 4）**不是第一次审**：记录在、但当前环境读不到，把这句原样写进结论，不要说「无上一轮记录」。
+- 有上一轮、且上一轮的 `head_sha` 还在当前分支历史里（`git merge-base --is-ancestor <head_sha> HEAD`）时做增量复审：
+  新发现只看 `<head_sha>..HEAD` 里作者自己的提交（`--no-merges`），上一轮审过、这一轮没改的代码不再挑新问题。
 - 机器人运行里本轮结果由客户端保存，**不要调用 save**。

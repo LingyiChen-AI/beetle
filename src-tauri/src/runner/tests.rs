@@ -429,3 +429,28 @@ async fn launch_step_shows_selected_model() {
     let launch = seen.iter().find(|s| s.kind == StepKind::Launch).unwrap();
     assert!(launch.detail.ends_with("· 模型 haiku"), "{}", launch.detail);
 }
+
+/// agy / Codex 只能访问 `--add-dir` 放行的目录：审查结果、工单清单、多维表格索引都要放行，
+/// 否则 agy 读上一轮审查结果是 Permission denied，每轮退化成全量首审（xcode-rs PR #2）。
+#[test]
+fn agent_extra_dirs_cover_runtime_state_dirs() {
+    let _home = test_home();
+    let cfg = AppConfig::default();
+    let dirs = agent_extra_dirs(&cfg);
+    for want in [cfg.code_cache_dir(), crate::review_card::state_root(), workspace::meegle_index_dir(), crate::bitable::index_dir()] {
+        assert!(dirs.contains(&want), "缺 {}", want.display());
+    }
+    let req = AgentRequest {
+        model: None,
+        workspace: PathBuf::from("C:/ws/bot/g"),
+        runtime_json: PathBuf::from("C:/ws/bot/g/beetle.runtime.json"),
+        prompt: "审查".into(),
+        resume_session: None,
+        proxy: None,
+        extra_writable_dirs: dirs,
+        extra_env: vec![],
+    };
+    let args = crate::agent::agy::Agy.launch(Path::new("agy"), &req).args;
+    let state = crate::review_card::state_root().to_string_lossy().replace('\\', "/");
+    assert!(args.windows(2).any(|w| w[0] == "--add-dir" && w[1] == state), "{args:?}");
+}

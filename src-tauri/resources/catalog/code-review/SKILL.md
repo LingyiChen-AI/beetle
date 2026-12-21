@@ -34,7 +34,12 @@ description: "代码审查：审查 Gitee / GitHub 的 PR——拉取 PR 元数�
 5. **读上一轮结果**：`{{PYTHON}} {{SKILL_DIR}}/scripts/pr_review_state.py get --url <PR链接>`
    - 「无上一轮审查记录」= 第一次审，所有发现都是新发现。
    - 有上一轮：逐条核对，这一轮还在 → 未处理（`carried`），已经改掉 → 已处理（`resolved`），新的 → `new`。
-6. **逐个文件审查**
+   - 「[失败] 上一轮审查记录 … 存在但读不了」不是第一次审：原样告诉用户，再按第一次审的范围审。
+   - **增量复审范围**：`git -C <目录> merge-base --is-ancestor <上一轮 head_sha> HEAD` 退出码 0 时，新发现只看上一轮之后作者自己的提交：
+     文件 `git -C <目录> --no-pager log --no-merges --name-only --format= <上一轮 head_sha>..HEAD`（和 `reviewable_files` 取交集），
+     改动 `git -C <目录> --no-pager log -p --no-merges --no-color <上一轮 head_sha>..HEAD -- "<路径>"`；合并目标分支带进来的、上一轮审过没再改的代码不再挑新问题。
+     退出码非 0（rebase / 强推）或没有上一轮 `head_sha` 才全量审。
+6. **逐个文件审查**（增量复审时只审上一步定下的文件和改动）
    - 每个 `reviewable_files` 文件取 diff：`git -C <目录> --no-pager diff --no-ext-diff --no-textconv --no-color <merge_base>..HEAD -- "<路径>"`；
      很长就加 `--output={{REPORTS_DIR}}/pr/<文件名>.diff` 写到文件再分段读完。上下文用 `git --no-pager show / log --no-color / blame --no-textconv`。
    - 用这个文件所在规则组的 `rule` 逐条对照着审，**只评论这次改动的代码（+ 行）**。
