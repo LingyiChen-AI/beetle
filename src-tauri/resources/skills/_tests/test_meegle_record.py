@@ -96,6 +96,13 @@ class FakeCli:
             return {"work_item_id": 7001}
         if head == ("comment", "add"):
             return {}
+        if head == ("attachment", "+upload"):
+            name = Path(args[2]).name
+            if name in getattr(self, "fail_upload", ()):
+                raise bm.MeegleError("上传超时", bm.EXIT_API)
+            return {"file_token": "t", "file_url": f"https://project.feishu.cn/file/{name}", "name": name}
+        if head == ("workitem", "update"):
+            return {"mcp_result": ""}
         raise AssertionError(f"意外调用 {args}")
 
     def created_fields(self):
@@ -550,6 +557,91 @@ def test_same_as_open_ticket_appends_comment(tmp_path):
     assert not any(a[:2] == ["workitem", "create"] for a in cli.calls)
     # 指定了老单子就不用拉清单，只查这一张
     assert not cli.queries("open") and len(cli.queries("status")) == 1
+
+
+def _pngs(tmp_path, *names):
+    out = []
+    for n in names:
+        p = tmp_path / "res" / n
+        p.parent.mkdir(exist_ok=True)
+        p.write_bytes(b"\x89PNG fake")
+        out.append(str(p))
+    return out
+
+
+def _image_args(paths):
+    return [x for p in paths for x in ("--image", p)]
+
+
+def test_images_uploaded_after_create_and_appended_to_description(tmp_path):
+    """富文本图片要先有工单 id：先建单 → 逐张上传到 description → 把「原始截图」补进描述。"""
+    cli = FakeCli()
+    imgs = _pngs(tmp_path, "a.png", "b.jpg")
+    code, out, err = run_main(tmp_path, cli, extra=_image_args(imgs))
+    assert code == 0, err
+    assert out.strip() == "已创建飞书项目工单：https://project.feishu.cn/bot/issue/detail/7001"
+    heads = [tuple(a[:2]) for a in cli.calls]
+    first_upload = heads.index(("attachment", "+upload"))
+    assert heads.index(("workitem", "create")) < first_upload < heads.index(("workitem", "update"))
+    ups = [a for a in cli.calls if a[:2] == ["attachment", "+upload"]]
+    assert len(ups) == 2
+    for a in ups:
+        assert a[a.index("--work-item-id") + 1] == "7001"
+        assert (a[a.index("--resource-type") + 1], a[a.index("--field-key") + 1]) == ("16", "description")
+    upd = next(a for a in cli.calls if a[:2] == ["workitem", "update"])
+    f = json.loads(upd[upd.index("--params") + 1])["fields"][0]
+    assert f["field_key"] == "description"
+    assert f["field_value"].startswith(cli.created_fields()["description"]), "原描述保留在前面"
+    assert f["field_value"].endswith("**原始截图**\n\n![截图 1](https://project.feishu.cn/file/a.png)\n\n![截图 2](https://project.feishu.cn/file/b.jpg)")
+
+
+def test_bad_or_failed_images_only_add_notes(tmp_path):
+    cli = FakeCli()
+    cli.fail_upload = {"b.png"}
+    imgs = _pngs(tmp_path, "a.png", "b.png") + [str(tmp_path / "nope.png")]
+    txt = tmp_path / "res" / "log.txt"
+    txt.write_text("x", encoding="utf-8")
+    code, out, err = run_main(tmp_path, cli, extra=_image_args([*imgs, str(txt), imgs[0]]))
+    assert code == 0, err
+    assert "已创建飞书项目工单" in out
+    assert "截图 b.png 上传失败：上传超时" in out
+    assert "nope.png 不存在" in out and "log.txt 不是图片" in out
+    ups = [a for a in cli.calls if a[:2] == ["attachment", "+upload"]]
+    assert [Path(a[2]).name for a in ups] == ["a.png", "b.png"], "重复的只传一次，不是图片的不传"
+    upd = next(a for a in cli.calls if a[:2] == ["workitem", "update"])
+    v = json.loads(upd[upd.index("--params") + 1])["fields"][0]["field_value"]
+    assert "a.png" in v and "b.png" not in v
+
+
+def test_all_uploads_failed_skips_description_update(tmp_path):
+    cli = FakeCli()
+    cli.fail_upload = {"a.png"}
+    code, out, _ = run_main(tmp_path, cli, extra=_image_args(_pngs(tmp_path, "a.png")))
+    assert code == 0 and "已创建飞书项目工单" in out
+    assert not any(a[:2] == ["workitem", "update"] for a in cli.calls)
+
+
+def test_images_on_existing_ticket_go_into_comment(tmp_path):
+    cli = FakeCli(open_items=[(7200, "翻页漏单（老标题）")])
+    code, out, err = run_main(tmp_path, cli, extra=["--same-as", "7200", *_image_args(_pngs(tmp_path, "a.png"))], report=REPORT_LOC)
+    assert code == 0, err
+    up = next(a for a in cli.calls if a[:2] == ["attachment", "+upload"])
+    assert up[up.index("--resource-type") + 1] == "14" and "--field-key" not in up
+    assert up[up.index("--work-item-id") + 1] == "7200"
+    c = next(a for a in cli.calls if a[:2] == ["comment", "add"])
+    content = c[c.index("--content") + 1]
+    assert "**原始截图**\n\n![截图 1](https://project.feishu.cn/file/a.png)" in content
+    assert content.index("原始截图") < content.index("再次复现："), "复现时间仍在最后"
+    assert not any(a[:2] in (["workitem", "create"], ["workitem", "update"]) for a in cli.calls)
+
+
+def test_image_limit(tmp_path):
+    cli = FakeCli()
+    imgs = _pngs(tmp_path, *[f"{i}.png" for i in range(11)])
+    code, out, _ = run_main(tmp_path, cli, extra=_image_args(imgs))
+    assert code == 0
+    assert "截图有 11 张，只贴了前 9 张" in out
+    assert len([a for a in cli.calls if a[:2] == ["attachment", "+upload"]]) == 9
 
 
 def test_same_as_accepts_link():

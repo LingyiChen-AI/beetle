@@ -12,6 +12,8 @@
 - 去重（见 `Ledger`）：本机存未关闭工单清单（只含本项目业务线 / 缺陷类型范围内的单，范围相同的项目共用一份）（运行时配置 `meegle_index_dir`），超过 4 小时才联网刷新一次。
   机器人建单前用 `--candidates` 看清单，判断是同一个 bug 就带 `--same-as <工单号>`；没带时按清单里的同名工单兜底。
   命中的老单子只现查这一张的状态：没关闭就追加评论（正文 + 「再次复现」时间），已关闭就新建一张并在描述里注明原单。
+- 截图（`--image`）：富文本里的图片要先有工单 id 才能上传（resource-type 16，字段 description），所以新建时先建单、
+  逐张上传拿 `file_url`、再把「原始截图」一节补进描述；追加评论时上传成评论图片（14）嵌进评论。上传失败只记注意，不影响建单。
 - Windows 上 `meegle` 是 npm 的 .cmd 壳，中文和 JSON 参数经它转发不可靠，直接 `node <包>/bin/meegle.js` 调用。
 
 退出码：0 成功；2 参数 / 配置 / 报告格式不对；3 没装或没登录飞书项目 CLI；4 接口或网络失败。
@@ -261,6 +263,21 @@ class Client:
     def comment(self, pk, wid, content):
         require_writable("meegle comment add")
         self.run(["comment", "add", "--project-key", pk, "--work-item-id", wid, "--content", content])
+
+    def upload_image(self, pk, wid, path, field_key=None):
+        """上传一张图到工单：给了 field_key 是富文本字段里的图（16），否则是评论图片（14）。返回能嵌进 Markdown 的 file_url。"""
+        require_writable("meegle attachment +upload")
+        args = ["attachment", "+upload", str(path), "--project-key", pk, "--work-item-id", wid]
+        args += ["--resource-type", "16", "--field-key", field_key] if field_key else ["--resource-type", "14"]
+        url = (self.run(args) or {}).get("file_url")
+        if not url:
+            raise MeegleError("上传后没有返回图片地址", EXIT_API)
+        return url
+
+    def update_field(self, pk, wid, key, value):
+        require_writable("meegle workitem update")
+        params = json.dumps({"fields": [{"field_key": key, "field_value": value}]}, ensure_ascii=False)
+        self.run(["workitem", "update", "--project-key", pk, "--work-item-id", wid, "--params", params])
 
 
 _CLOSED_KEYS = {"finished", "closed", "done", "terminated", "archived"}
@@ -721,21 +738,64 @@ def _fill_shared(shared, cfg, labels, who, title, url, action):
     shared.update({"fields": {**fixed, **labels}, "assignee": (who or {}).get("name") or "", "title": title, "url": url, "action": action})
 
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+IMAGE_LIMIT = 9  # 一张单子最多贴几张截图
+IMAGE_MAX_BYTES = 20 * 1024 * 1024
+DESCRIPTION_KEY = "description"
+
+
+def check_images(paths, notes):
+    """过滤要贴的截图：不存在、不是图片、太大的跳过并记一条注意；去重，最多 IMAGE_LIMIT 张。"""
+    out = []
+    for raw in paths or []:
+        p = Path(raw)
+        if not p.is_file():
+            notes.append(f"截图 {raw} 不存在，没有贴到工单上")
+        elif p.suffix.lower() not in IMAGE_EXTS:
+            notes.append(f"{p.name} 不是图片，没有贴到工单上")
+        elif p.stat().st_size > IMAGE_MAX_BYTES:
+            notes.append(f"截图 {p.name} 超过 20MB，没有贴到工单上")
+        elif p.resolve() not in [x.resolve() for x in out]:
+            out.append(p)
+    if len(out) > IMAGE_LIMIT:
+        notes.append(f"截图有 {len(out)} 张，只贴了前 {IMAGE_LIMIT} 张")
+        out = out[:IMAGE_LIMIT]
+    return out
+
+
+def _upload_images(client, pk, wid, images, notes, field_key=None):
+    """逐张上传，返回 Markdown 图片行；某张失败只记注意，不影响其它张和工单本身。"""
+    lines = []
+    for i, p in enumerate(images, 1):
+        try:
+            lines.append(f"![截图 {i}]({client.upload_image(pk, wid, p, field_key)})")
+        except MeegleError as e:
+            notes.append(f"截图 {p.name} 上传失败：{e}")
+    return lines
+
+
+def _with_images(text, lines):
+    return f"{text}\n\n**原始截图**\n\n" + "\n\n".join(lines) if lines else text
+
+
 def detail_url(host, cfg, wid):
     space = cfg.get("simple_name") or cfg["project_key"]
     return f"https://{host}/{space}/{cfg.get('work_item_type') or 'issue'}/detail/{wid}"
 
 
-def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None, notes=None, ledger=None, same_as=None, project=None, shared=None):
+def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None, notes=None, ledger=None, same_as=None, project=None, shared=None, images=None):
     """老单子还开着 → 追加评论；否则新建。返回 ("created" | "commented", url)。
     老单子：AI 指定的 `same_as`，没指定就找清单里同名的（配了标题格式时按最终标题找）；命中后只现查这一张的状态，
     已关闭就新建一张，描述里注明「复发，原单 …」。新建的单写进清单。
-    `shared`（dict）：填上这次实际用的字段值（字段名 → 选项名）、处理人、标题、链接，给多维表格的「同飞书项目工单」字段用。"""
+    `shared`（dict）：填上这次实际用的字段值（字段名 → 选项名）、处理人、标题、链接，给多维表格的「同飞书项目工单」字段用。
+    `images`：提问人贴的截图（本地路径）。富文本图片要先有工单 id 才能上传，所以新建时先建单、再上传、再把图补进描述；
+    追加评论时作为评论图片一起贴。上传失败只记注意，不影响建单。"""
     pk, wt = cfg["project_key"], cfg.get("work_item_type") or "issue"
     host = client.host()
     labels = {}
     resolve_ai_fields(cfg, given or {}, labels)  # 先校验 --field，追加评论前也别放过写错的参数
     notes = notes if notes is not None else []
+    images = check_images(images, notes)
     rel_notes = []
     related = None
     if (cfg.get("title_format") or "").strip():
@@ -751,7 +811,8 @@ def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None
     if target:
         st = client.status(pk, wt, target)
         if st and not st["closed"]:
-            client.comment(pk, target, f"{body}\n\n---\n再次复现：{stamp}")
+            lines = _upload_images(client, pk, target, images, notes)
+            client.comment(pk, target, _with_images(body, lines) + f"\n\n---\n再次复现：{stamp}")
             if shared is not None:
                 who, _ = pick_assignee(cfg, wanted)
                 _fill_shared(shared, cfg, labels, who, st.get("name") or title, detail_url(host, cfg, target), "commented")
@@ -779,6 +840,14 @@ def record_work_item(client, cfg, title, body, now=None, given=None, wanted=None
         notes.append(note)
     fields = build_fields(cfg, title, body, me_key, client.required_fields(pk, wt), client.role_ids(pk, wt), given, who, related)
     wid = client.create(pk, wt, fields)
+    if images:
+        lines = _upload_images(client, pk, wid, images, notes, DESCRIPTION_KEY)
+        if lines:
+            desc = next((f["field_value"] for f in fields if f["field_key"] == DESCRIPTION_KEY), body)
+            try:
+                client.update_field(pk, wid, DESCRIPTION_KEY, _with_images(desc, lines))
+            except MeegleError as e:
+                notes.append(f"工单已建，但截图没补进描述：{e}")
     if shared is not None:
         _fill_shared(shared, cfg, labels, who, title, detail_url(host, cfg, wid), "created")
     if ledger is not None:
@@ -869,6 +938,7 @@ def main(argv=None, *, load_runtime, client=None, out=None, err=None, now=None):
     ap.add_argument("--assignee", help="按分派规则选的处理人姓名（必须在候选名单里，否则派给默认处理人）")
     ap.add_argument("--candidates", action="store_true", help="只列出本空间未关闭的缺陷（本机清单，过期才联网刷新），供判断是不是老问题")
     ap.add_argument("--same-as", help="判断是同一个 bug 的老工单号（或链接）：没关闭就追加评论，已关闭就新建")
+    ap.add_argument("--image", action="append", default=[], help="提问人贴的截图（chat_context.py 下载的本地路径），可重复；贴进工单描述或追加的评论")
     a = ap.parse_args(argv)
     try:
         rt = load_runtime()
@@ -912,7 +982,8 @@ def main(argv=None, *, load_runtime, client=None, out=None, err=None, now=None):
         notes = []
         shared = {}
         action, url = record_work_item(client, cfg, title, body, now=now, given=given, wanted=a.assignee, notes=notes,
-                                       ledger=ledger, same_as=parse_same_as(a.same_as), project=a.project, shared=shared)
+                                       ledger=ledger, same_as=parse_same_as(a.same_as), project=a.project, shared=shared,
+                                       images=a.image)
         try:
             write_run_share(rt, "meegle", shared)
         except OSError:
