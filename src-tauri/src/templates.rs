@@ -116,10 +116,20 @@ pub fn projects_block(group: &Group, projects: &BTreeMap<String, Project>) -> St
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let ticket = p
+                .ticket_format
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| {
+                    let body = t.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n");
+                    format!("\n  缺陷单写法（本项目建缺陷单 / issue / 任务时，正文按下面写，代替默认结构；第一行仍是 `## 标题`）：\n{body}")
+                })
+                .unwrap_or_default();
             format!(
                 "- `{name}`{tag}：{}（仓库 {}，分支 `{}` 取最新）
   数据源：{dbs}
-  记录方式：{}",
+  记录方式：{}{ticket}",
                 p.description,
                 p.repo,
                 p.branch_glob,
@@ -443,6 +453,20 @@ mod tests {
             "- `demo`：示例服务（仓库 git@x:a/b.git，分支 `release/*` 取最新）\n  数据源：`demo_config`, `demo_test`\n  记录方式：写飞书文档\n\
              - `rpa`：自动化（仓库 git@x:a/b.git，分支 `release/*` 取最新）\n  数据源：`demo_test`, `demo_worker`\n  记录方式：写飞书文档"
         );
+    }
+
+    /// 配了「缺陷单写法」的项目：写法原文缩进放进该项目条目；没配的项目不出现这一段。
+    #[test]
+    fn projects_block_includes_ticket_format_only_when_set() {
+        let mut projects = BTreeMap::new();
+        let mut wo = project("工单", &[]);
+        wo.ticket_format = Some("【前置条件】\n【操作步骤】\n".into());
+        projects.insert("wo".to_string(), wo);
+        projects.insert("rpa".to_string(), project("自动化", &[]));
+        let block = projects_block(&group(&["wo", "rpa"]), &projects);
+        assert!(block.contains("缺陷单写法（本项目建缺陷单"), "{block}");
+        assert!(block.contains("\n    【前置条件】\n    【操作步骤】"), "{block}");
+        assert_eq!(block.matches("缺陷单写法").count(), 1, "没配的项目不出现：{block}");
     }
 
     #[test]

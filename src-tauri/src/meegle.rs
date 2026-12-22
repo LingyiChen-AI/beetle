@@ -222,23 +222,48 @@ pub fn norm_type(ty: &str) -> String {
     ty.replace('-', "_")
 }
 
-/// 能手动加进来配置的类型：下拉、单选、文字、数字、关联工作项；人员、日期、附件、系统字段等不行。
+/// 能手动加进来配置的类型：下拉、单选、树形（级联）选择、文字、数字、关联工作项；人员、日期、附件、系统字段等不行。
 fn addable(key: &str, ty: &str) -> bool {
     const SYSTEM: [&str; 8] = ["name", "description", "template", "work_item_type_key", "current_status_operator_role", "work_item_id", "auto_number", "template_version"];
     if SYSTEM.contains(&key) {
         return false;
     }
-    matches!(ty, "select" | "multi_select" | "radio" | "text" | "multi_text" | "number") || crate::templates::is_related_field(ty)
+    matches!(ty, "select" | "multi_select" | "radio" | "tree_select" | "tree_multi_select" | "text" | "multi_text" | "number")
+        || crate::templates::is_related_field(ty)
 }
 
+/// 要从选项里选的类型（没有任何选项时加进来也填不了）。
+fn is_choice(ty: &str) -> bool {
+    matches!(ty, "select" | "multi_select" | "radio" | "tree_select" | "tree_multi_select")
+}
+
+/// 树形（级联）选项展开时父子之间的分隔，前端按它分组显示（`TREE_SEP`），建单脚本按它匹配末级名字。
+pub const TREE_SEP: &str = " › ";
+
+/// 选项列表。树形选项（带 `children`）展开成末级叶子，名字写成「父级 › 子级」，id 是叶子的 option_id
+/// （飞书项目要求级联字段选到末级）。停用的选项（含停用的父级下的整枝）不要。
 fn options_of(meta: Option<&&Value>) -> Vec<Opt> {
-    meta.map(|f| list(f, &["option"]))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|o| !o["disabled"].as_bool().unwrap_or(false))
-        .map(|o| Opt { id: s(o, "option_id"), name: s(o, "option_name") })
-        .filter(|o| !o.id.is_empty())
-        .collect()
+    fn walk(nodes: Vec<&Value>, prefix: &str, out: &mut Vec<Opt>) {
+        for o in nodes {
+            if o["disabled"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let name = s(o, "option_name");
+            let full = if prefix.is_empty() { name.clone() } else { format!("{prefix}{TREE_SEP}{name}") };
+            let children = list(&o["children"], &[]);
+            if children.is_empty() {
+                let id = s(o, "option_id");
+                if !id.is_empty() {
+                    out.push(Opt { id, name: full });
+                }
+            } else {
+                walk(children, &full, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(meta.map(|f| list(f, &["option"])).unwrap_or_default(), "", &mut out);
+    out
 }
 
 fn related_of(meta: Option<&&Value>, pk: &str) -> Vec<RelRef> {
@@ -284,7 +309,11 @@ pub fn build_form(required: &Value, fields: &Value, roles: &Value, pk: &str) -> 
             if crate::templates::is_related_field(&ty) && related.is_empty() {
                 return None;
             }
-            Some(FormField { field_name: s(f, "field_name"), options: options_of(Some(f)), default: None, auto: None, related, field_type: ty, field_key: key })
+            let options = options_of(Some(f));
+            if is_choice(&ty) && options.is_empty() {
+                return None; // 飞书项目里没给任何选项（如选项由别处动态生成），加进来 AI 也填不了
+            }
+            Some(FormField { field_name: s(f, "field_name"), options, default: None, auto: None, related, field_type: ty, field_key: key })
         })
         .collect();
     let roles: Vec<Role> = list(roles, &["list"])
@@ -663,6 +692,11 @@ mod tests {
             {"field_key": "bug_classification", "option": [{"option_id": "c1", "option_name": "客户端"}, {"option_id": "x", "option_name": "停用", "disabled": true}]},
             {"field_key": "severity", "field_name": "严重程度", "field_type": "select", "option": [{"option_id": "s1", "option_name": "致命"}]},
             {"field_key": "tags", "field_name": "标签", "field_type": "multi-select"},
+            {"field_key": "nature", "field_name": "缺陷性质", "field_type": "tree-select", "option": [
+                {"option_id": "p1", "option_name": "程序缺陷", "children": [
+                    {"option_id": "c1a", "option_name": "逻辑错误"}, {"option_id": "c1b", "option_name": "停用的", "disabled": true}]},
+                {"option_id": "p2", "option_name": "停用的父级", "disabled": true, "children": [{"option_id": "c2a", "option_name": "不要"}]},
+                {"option_id": "leaf", "option_name": "非有效缺陷"}]},
             {"field_key": "watchers", "field_name": "关注人", "field_type": "multi-user"},
             {"field_key": "work_item_type_key", "field_name": "工作项类型", "field_type": "select"},
             {"field_key": "discovery_version", "field_name": "发现版本", "field_type": "workitem_related_multi_select",
@@ -680,10 +714,15 @@ mod tests {
         assert_eq!(by("bug_classification").options, vec![Opt { id: "c1".into(), name: "客户端".into() }]);
         assert_eq!(f.suggested_role.as_deref(), Some("r5"));
         assert_eq!(f.roles.len(), 2);
-        // 非必填、能配置的字段：类型统一成下划线；人员、系统字段、没关联目标的关联字段不列
+        // 非必填、能配置的字段：类型统一成下划线；人员、系统字段、没关联目标的关联字段、一个选项都没有的选择字段不列
         let opt: Vec<_> = f.optional.iter().map(|x| (x.field_key.as_str(), x.field_type.as_str())).collect();
-        assert_eq!(opt, [("severity", "select"), ("tags", "multi_select"), ("discovery_version", "workitem_related_multi_select")]);
+        assert_eq!(opt, [("severity", "select"), ("nature", "tree_select"), ("discovery_version", "workitem_related_multi_select")]);
         assert_eq!(f.optional[2].related, vec![RelRef { project_key: "pk1".into(), work_item_type: "version".into() }]);
+        // 树形选项展开到末级叶子，名字带父级；停用的叶子、停用父级下的整枝都不要
+        assert_eq!(
+            f.optional[1].options,
+            vec![Opt { id: "c1a".into(), name: format!("程序缺陷{TREE_SEP}逻辑错误") }, Opt { id: "leaf".into(), name: "非有效缺陷".into() }]
+        );
     }
 
     #[test]

@@ -260,6 +260,8 @@ export interface Project {
   bitable?: BitableTarget | null;
   /** 记录规则（自然语言）：勾了多种方式时按问题类型挑着执行；null = 全部执行。 */
   record_rule?: string | null;
+  /** 缺陷单写法：建缺陷单 / issue / 任务时正文按它写，代替默认结构；null = 默认结构。 */
+  ticket_format?: string | null;
 }
 
 /** check_issue_token 的结果：只有是否检测到和用户名，不含 token。 */

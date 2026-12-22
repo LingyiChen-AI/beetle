@@ -797,3 +797,24 @@ def test_records_what_was_filled_for_bitable(tmp_path):
     assert share["url"] == "https://project.feishu.cn/bot/issue/detail/7001"
     assert share["title"] == "售后单重复领取"
     assert share["fields"], share
+
+
+def test_tree_select_options_match_full_path_or_leaf():
+    """树形（级联）字段：客户端把选项展开成「父级 › 子级」；AI 写全路径（分隔符随意）或只写不重名的末级名字都能对上，传叶子 id。"""
+    opts = [{"id": "l1", "name": "平台与三方黑盒适配 › 平台DOM/组件库/灰测店铺差异"},
+            {"id": "l2", "name": "程序功能/逻辑缺陷 › 状态判断错误"},
+            {"id": "l3", "name": "其他 › 状态判断错误"},
+            {"id": "l4", "name": "非有效缺陷"}]
+    m = bm.match_option
+    assert m(opts, "平台与三方黑盒适配 › 平台DOM/组件库/灰测店铺差异")["id"] == "l1"
+    assert m(opts, "平台与三方黑盒适配/平台DOM/组件库/灰测店铺差异")["id"] == "l1"
+    assert m(opts, "平台与三方黑盒适配 > 平台DOM/组件库/灰测店铺差异")["id"] == "l1"
+    assert m(opts, "平台DOM/组件库/灰测店铺差异")["id"] == "l1", "末级不重名时只写末级也行"
+    assert m(opts, "状态判断错误") is None, "末级重名时必须写全路径"
+    assert m(opts, "其他/状态判断错误")["id"] == "l3"
+    assert m(opts, "非有效缺陷")["id"] == "l4"
+    assert m(opts, "l2")["id"] == "l2"
+    cfg = {"ai_fields": [{"field_key": "nature", "field_name": "缺陷性质", "field_type": "tree_select", "options": opts, "optional": True},
+                         {"field_key": "natures", "field_name": "多性质", "field_type": "tree_multi_select", "options": opts, "optional": True}]}
+    v = bm.resolve_ai_fields(cfg, {"缺陷性质": "平台DOM/组件库/灰测店铺差异", "多性质": "非有效缺陷"})
+    assert v == {"nature": "l1", "natures": json.dumps(["l4"])}, "单选传叶子 id，树形多选传 id 数组"

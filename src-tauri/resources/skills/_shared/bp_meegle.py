@@ -526,7 +526,25 @@ def parse_field_args(items):
 
 
 def _is_multi(ty):
-    return (ty or "").startswith("multi") and ty != "multi_text"
+    return ((ty or "").startswith("multi") or ty == "tree_multi_select") and ty != "multi_text"
+
+
+TREE_SEP = " › "  # 树形（级联）选项展开后的「父级 › 子级」分隔，和客户端 meegle.rs 的 TREE_SEP 一致
+
+
+def _norm_opt(s):
+    """选项名比较用：分隔符写成 › / > ／ 都算一样，去空白、不分大小写。"""
+    return re.sub(r"\s*[›>/／]\s*", "›", str(s)).strip().lower()
+
+
+def match_option(opts, raw):
+    """按名字或 id 找选项。树形选项名是「父级 › 子级」：写全路径（分隔符随意）、或只写末级名字（末级不重名时）都认。"""
+    r = _norm_opt(raw)
+    hit = next((o for o in opts if r in (_norm_opt(o["name"]), str(o["id"]).lower())), None)
+    if hit:
+        return hit
+    leaf = [o for o in opts if TREE_SEP in o["name"] and _norm_opt(o["name"].rsplit(TREE_SEP, 1)[1]) == r]
+    return leaf[0] if len(leaf) == 1 else None
 
 
 def is_related(ty):
@@ -639,7 +657,7 @@ def resolve_ai_fields(cfg, given, labels=None):
             if labels is not None:
                 labels[name] = raw
             continue
-        hit = next((o for o in opts if raw.lower() in (o["name"].lower(), str(o["id"]).lower())), None)
+        hit = match_option(opts, raw)
         if not hit:
             problems.append(f"{name}={raw} 不是可选项（可选：{'/'.join(o['name'] for o in opts)}）")
             continue

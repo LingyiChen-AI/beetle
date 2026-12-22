@@ -36,6 +36,7 @@ export const emptyProject = (): Project => ({
   feishu_task: null,
   bitable: null,
   record_rule: null,
+  ticket_format: null,
 });
 
 const recordOf = (p: Project): RecordOpts => {
@@ -43,10 +44,38 @@ const recordOf = (p: Project): RecordOpts => {
   return { ...r, meegle: r.meegle ?? false, feishu_task: r.feishu_task ?? false, bitable: r.bitable ?? false };
 };
 
+/** 测试常用的缺陷单四段式（飞书项目缺陷模板自带的结构），研发要看的放最后。不含任何具体业务。 */
+export const TICKET_FORMAT_FOUR = `【前置条件】
+1. 环境：生产 / 测试，版本 x.x.x
+2. 店铺 / 商家：店铺名（店铺 ID）
+3. 相关单号：工单编号 / 订单号 / 场景名，有几个写几个
+4. 需要的配置：场景、自动化任务等是怎么配的（没有就不写这一条）
+
+【操作步骤】
+1. 在哪个页面做了什么（写页面名、按钮名、填了什么）
+2. …
+
+【实际结果】
+一两句话：看到了什么（有截图会自动贴在描述里）
+
+【预期结果】
+一两句话：应该是什么样
+
+【研发参考】（测试可以不看）
+**原因**：一两句话
+**修复建议**
+1. 改法（文件路径:行号），最多 3 条
+**数据依据**：关键的 1～2 行（字段名、状态码、内部 ID 只写在这里）
+**提出人**：姓名
+**提出时间**：YYYY-MM-DD HH:MM
+**代码版本**：分支 @ 提交号
+
+要求：前四段只写测试能看懂、能照着操作的话，不出现表名、字段名、SQL、代码、文件路径；整张单子简短，不写排查过程。`;
+
 /** 提交前整理：记录方式补齐，issue 仓库 / token 变量名去空白，空的当没填。 */
 function normalized(p: Project): Project {
   const blank = (v: string | null | undefined) => (v ?? "").trim() || null;
-  return { ...p, record: recordOf(p), issue_repo: blank(p.issue_repo), token_env: blank(p.token_env), record_rule: blank(p.record_rule) };
+  return { ...p, record: recordOf(p), issue_repo: blank(p.issue_repo), token_env: blank(p.token_env), record_rule: blank(p.record_rule), ticket_format: blank(p.ticket_format) };
 }
 
 /** 卡片上的记录方式摘要。 */
@@ -142,6 +171,27 @@ function RecordFields({
             placeholder="例如：调研、需求类的建飞书任务；确认是 bug 的建飞书项目工单和 issue，再写飞书文档"
             value={p.record_rule ?? ""}
             onChange={(e) => onChange({ record_rule: e.target.value })}
+          />
+        </div>
+      )}
+      {picked > 0 && (
+        <div style={{ marginTop: 10 }} data-testid={`ticket-format-${k}`}>
+          <div className="flex items-center" style={{ gap: 8 }}>
+            <label className="lbl" htmlFor={`pj-ticket-${k}`} style={{ margin: 0 }}>
+              缺陷单写法（可选；不写就用默认结构）
+            </label>
+            <button type="button" className="lnk" style={{ fontSize: 12 }} onClick={() => onChange({ ticket_format: TICKET_FORMAT_FOUR })}>
+              填入测试常用的四段式
+            </button>
+          </div>
+          <textarea
+            id={`pj-ticket-${k}`}
+            className="inp mono"
+            style={{ marginTop: 4, fontSize: 12 }}
+            rows={p.ticket_format?.trim() ? 10 : 2}
+            placeholder="按团队测试 / 研发看得懂的样子写缺陷单的结构和要求，机器人建单时照着写；例如照抄测试同学常用的【前置条件】【操作步骤】【实际结果】【预期结果】"
+            value={p.ticket_format ?? ""}
+            onChange={(e) => onChange({ ticket_format: e.target.value })}
           />
         </div>
       )}

@@ -335,3 +335,20 @@ def test_long_row_is_passed_as_file(tmp_path):
     assert code == 0, err
     assert len(seen["row"]["结论"]) > 8000
     assert "rec_big" in out
+
+
+def test_four_section_ticket_format_maps_to_columns():
+    """项目自定义的四段式写法（【前置条件】【操作步骤】【实际结果】【预期结果】+ 研发参考）：多维表格的列照样取得到。"""
+    body = "\n".join([
+        "【前置条件】", "1. 环境：生产", "", "【操作步骤】", "1. 打开工单列表", "2. 点「查看」", "",
+        "【实际结果】", "页面没反应", "", "【预期结果】", "进入详情", "",
+        "【研发参考】（测试可以不看）", "**原因**：旧页面加载不到新版详情页", "**修复建议**", "1. 加载失败时刷新（`src/router.ts:36`）",
+        "**数据依据**：工单 id=1", "**提出人**：张三", "**提出时间**：2026-12-22 10:00", "**代码版本**：master @ abc",
+    ])
+    v = bb.report_values("点查看没反应", body)
+    assert v["report.steps"] == "1. 打开工单列表\n2. 点「查看」"
+    assert v["report.conclusion"] == "旧页面加载不到新版详情页"
+    assert v["report.fix"].startswith("1. 加载失败时刷新")
+    assert v["report.evidence"] == "工单 id=1"
+    assert v["report.code_version"] == "master @ abc"
+    assert v["report.locations"] == "src/router.ts:36"

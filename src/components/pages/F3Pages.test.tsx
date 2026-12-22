@@ -67,6 +67,7 @@ describe("项目页", () => {
         feishu_task: null,
         bitable: null,
         record_rule: null,
+        ticket_format: null,
       },
     });
   });
@@ -110,6 +111,7 @@ describe("项目页", () => {
         issue_repo: "team/issues",
         token_env: "MY_TOKEN",
         record_rule: null,
+        ticket_format: null,
       },
     });
   });
@@ -857,10 +859,11 @@ describe("项目页：飞书项目工单 / 飞书任务 / 记录规则", () => {
     expect(await within(f).findByTestId("mg-ai-note-demo-priority")).toBeInTheDocument();
     // 默认：优先级、涉及端交给 AI 判断；缺陷类型（模板）用固定值
     const pri = within(f).getByTestId("mg-ai-note-demo-priority");
-    expect(pri).toHaveTextContent("拿不准时用 P2");
+    expect(pri).toHaveTextContent("拿不准时用「P2」");
     // 限定 AI 的选择范围：排除 P0
     await userEvent.click(within(pri).getByRole("button", { name: "P0" }));
     expect(within(pri).getByRole("button", { name: "P0" })).toHaveAttribute("aria-pressed", "false");
+    expect(pri).toHaveTextContent("已排除 1 项");
     expect(within(f).getByTestId("mg-ai-demo-end")).toHaveAttribute("aria-pressed", "true");
     expect(within(f).getByTestId("mg-ai-demo-template")).toHaveAttribute("aria-pressed", "false");
     expect(within(f).queryByTestId("meegle-missing-demo")).toBeNull();

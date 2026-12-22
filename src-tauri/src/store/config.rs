@@ -229,6 +229,9 @@ pub struct Project {
     /// 记录规则（自然语言）：勾了多种记录方式时，按问题类型挑着执行，如「调研类建飞书任务；bug 建 issue 和飞书项目工单再写文档」。
     /// None = 勾选的方式全部执行。
     pub record_rule: Option<String>,
+    /// 缺陷单写法（自然语言 / 模板）：建 issue、飞书项目工单等时缺陷单正文按它写，代替默认结构（如照团队测试的
+    /// 【前置条件】【操作步骤】【实际结果】【预期结果】四段式）。None = 用默认结构。
+    pub ticket_format: Option<String>,
 }
 
 /// 飞书项目工单的建单配置：在项目页登录飞书项目 CLI 后，从 CLI 拉空间、工单类型、必填字段选出来。
@@ -441,6 +444,8 @@ struct ProjectRaw {
     bitable: Option<BitableTarget>,
     #[serde(default)]
     record_rule: Option<String>,
+    #[serde(default)]
+    ticket_format: Option<String>,
 }
 
 impl From<ProjectRaw> for Project {
@@ -459,6 +464,7 @@ impl From<ProjectRaw> for Project {
             feishu_task: r.feishu_task,
             bitable: r.bitable,
             record_rule: blank_none(r.record_rule),
+            ticket_format: blank_none(r.ticket_format),
         }
     }
 }
@@ -486,6 +492,7 @@ impl Project {
             feishu_task: None,
             bitable: None,
             record_rule: None,
+            ticket_format: None,
         }
     }
 
@@ -511,6 +518,7 @@ impl Project {
             "feishu_task": self.feishu_task,
             "bitable": self.bitable,
             "record_rule": self.record_rule,
+            "ticket_format": self.ticket_format,
         })
     }
 }

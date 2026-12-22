@@ -97,7 +97,7 @@ const fixedOf = (f: FF, opt: Opt): MeegleTarget["fields"][number] => ({
   ...(isRelated(f.field_type) ? { field_type: f.field_type } : {}),
 });
 
-const isMulti = (ty: string) => ty.startsWith("multi") && ty !== "multi_text";
+const isMulti = (ty: string) => (ty.startsWith("multi") || ty === "tree_multi_select") && ty !== "multi_text";
 
 /** 关联工作项类字段（如「工单发现版本」）：值是另一个工作项的 id，没有下拉选项，只能由建单脚本按名称现查，不能填固定文字。 */
 export const isRelated = (ty: string) => {
@@ -435,11 +435,11 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
                     <div
                       key={f.field_key}
                       className="grid items-center"
-                      style={{ gridTemplateColumns: "96px 128px minmax(0, 1fr) 24px", gap: 12, padding: "8px 12px", borderTop: i ? "1px solid var(--line)" : undefined, minHeight: 48 }}
+                      style={{ gridTemplateColumns: "112px 128px minmax(0, 1fr) 24px", gap: 12, padding: "10px 12px", borderTop: i ? "1px solid var(--line)" : undefined, minHeight: 48, alignItems: "start" }}
                       data-testid={`mg-row-${k}-${f.field_key}`}
                     >
-                      <label htmlFor={`mg-f-${k}-${f.field_key}`} className="min-w-0" style={{ fontSize: 13, lineHeight: 1.3 }} title={f.field_name}>
-                        <span className="block truncate">{f.field_name}</span>
+                      <label htmlFor={`mg-f-${k}-${f.field_key}`} className="min-w-0" style={{ fontSize: 13, lineHeight: 1.35, paddingTop: 4, wordBreak: "break-all" }} title={f.field_name}>
+                        <span className="block">{f.field_name}</span>
                         {optional && <span style={{ fontSize: 11, color: "var(--dim)" }}>选填</span>}
                       </label>
                       <div className="seg" role="group" aria-label={`${f.field_name}怎么填`}>
@@ -491,31 +491,20 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
                             );
                           })()
                         ) : f.options.length ? (
-                          <div className="flex min-w-0 flex-wrap items-center" style={{ gap: 4, padding: "4px 0" }} data-testid={`mg-ai-note-${k}-${f.field_key}`}>
-                            {f.options.map((o) => {
-                              const aiF = ai.find((x) => x.field_key === f.field_key);
-                              const on = !aiF || aiF.options.some((x) => x.id === o.id);
-                              return (
-                                <button
-                                  key={o.id}
-                                  type="button"
-                                  aria-pressed={on}
-                                  title={on ? "AI 可以选这个，点一下排除" : "已排除，点一下让 AI 可以选"}
-                                  className={`chip tr ${on ? "c-blue" : "c-mut"}`}
-                                  style={{ cursor: "pointer", height: 22, textDecoration: on ? undefined : "line-through", opacity: on ? 1 : 0.65 }}
-                                  onClick={() => toggleOpt(f, o.id)}
-                                >
-                                  {o.name}
-                                </button>
-                              );
-                            })}
-                            {(() => {
-                              const fb = ai.find((x) => x.field_key === f.field_key)?.fallback;
-                              const name = f.options.find((o) => o.id === fb)?.name;
-                              if (name) return <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 4 }}>拿不准时用 {name}</span>;
-                              return optional ? <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 4 }}>判断不出就不填</span> : null;
-                            })()}
-                          </div>
+                          (() => {
+                            const aiF = ai.find((x) => x.field_key === f.field_key);
+                            const isOn = (id: string) => !aiF || aiF.options.some((x) => x.id === id);
+                            const fbName = f.options.find((o) => o.id === aiF?.fallback)?.name;
+                            return (
+                              <AiOptionChips
+                                testId={`mg-ai-note-${k}-${f.field_key}`}
+                                options={f.options}
+                                isOn={isOn}
+                                onToggle={(id) => toggleOpt(f, id)}
+                                tail={fbName ? `拿不准时用「${fbName}」` : optional ? "判断不出就不填" : "必须选一个"}
+                              />
+                            );
+                          })()
                         ) : (
                           <div style={{ fontSize: 12, color: "var(--muted)" }} data-testid={`mg-ai-note-${k}-${f.field_key}`}>
                             {optional ? "按问题填写文字，判断不出就不填" : "按问题填写文字"}
@@ -719,6 +708,84 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
 }
 
 /** 记录方式下的子配置卡片：标题行（标题 + 右侧状态 / 操作）+ 纵向排列的内容。 */
+/** 树形（级联）字段的选项由后端展开成「父级 › 子级」，按父级分组显示。 */
+export const TREE_SEP = " › ";
+const COLLAPSED = 8;
+
+/** AI 判断的可选项：点一下排除 / 恢复；超过 8 个默认收起；树形选项按父级分组；下面固定一行说明。 */
+export function AiOptionChips({
+  options,
+  isOn,
+  onToggle,
+  tail,
+  testId,
+}: {
+  options: Opt[];
+  isOn: (id: string) => boolean;
+  onToggle: (id: string) => void;
+  tail: string;
+  testId?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const many = options.length > COLLAPSED + 2;
+  const shown = many && !open ? options.slice(0, COLLAPSED) : options;
+  const groups: { parent: string; items: Opt[] }[] = [];
+  for (const o of shown) {
+    const i = o.name.indexOf(TREE_SEP);
+    const parent = i >= 0 ? o.name.slice(0, i) : "";
+    const last = groups[groups.length - 1];
+    if (last && last.parent === parent) last.items.push(o);
+    else groups.push({ parent, items: [o] });
+  }
+  const onCount = options.filter((o) => isOn(o.id)).length;
+  const chip = (o: Opt) => {
+    const on = isOn(o.id);
+    const i = o.name.indexOf(TREE_SEP);
+    const label = i >= 0 ? o.name.slice(i + TREE_SEP.length) : o.name;
+    return (
+      <button
+        key={o.id}
+        type="button"
+        aria-pressed={on}
+        title={`${o.name}：${on ? "AI 可以选，点一下排除" : "已排除，点一下让 AI 可以选"}`}
+        className={`chip tr ${on ? "c-blue" : "c-mut"}`}
+        style={{ cursor: "pointer", height: 22, textDecoration: on ? undefined : "line-through", opacity: on ? 1 : 0.6 }}
+        onClick={() => onToggle(o.id)}
+      >
+        {label}
+      </button>
+    );
+  };
+  return (
+    <div className="grid min-w-0" style={{ gap: 6, padding: "2px 0" }} data-testid={testId}>
+      {groups.map((g, gi) =>
+        g.parent ? (
+          <div key={`${g.parent}-${gi}`} className="grid" style={{ gap: 4 }}>
+            <span style={{ fontSize: 11, color: "var(--muted)" }}>{g.parent}</span>
+            <div className="flex flex-wrap" style={{ gap: 4 }}>
+              {g.items.map(chip)}
+            </div>
+          </div>
+        ) : (
+          <div key={`flat-${gi}`} className="flex flex-wrap" style={{ gap: 4 }}>
+            {g.items.map(chip)}
+          </div>
+        ),
+      )}
+      <div className="flex flex-wrap items-center" style={{ gap: 8, fontSize: 11, color: "var(--dim)" }}>
+        <span>
+          AI 从 {onCount} 项里选{onCount < options.length ? `（已排除 ${options.length - onCount} 项）` : ""}，{tail}
+        </span>
+        {many && (
+          <button type="button" className="lnk" style={{ fontSize: 11 }} onClick={() => setOpen((v) => !v)}>
+            {open ? "收起" : `展开全部 ${options.length} 项`}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function SubCard({ title, extra, testId, children }: { title: string; extra?: ReactNode; testId?: string; children: ReactNode }) {
   return (
     <section style={{ border: "1px solid var(--line)", borderRadius: 10, background: "var(--card)", marginTop: 12 }} data-testid={testId}>

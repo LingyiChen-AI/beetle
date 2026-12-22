@@ -44,12 +44,14 @@ def main():
     first = text.splitlines()[0] if text else ""
     if not first.startswith("## "):
         raise SystemExit("第一行必须是 '## <bug 标题>'")
-    missing = [k for k in REQUIRED if k not in text]
+    # 项目自定义的缺陷单写法（如测试习惯的四段式）用「操作步骤」代替「复现步骤」，两种都认
+    required = [k if k != "复现步骤" or k in text else "操作步骤" for k in REQUIRED]
+    missing = [k for k in required if k not in text]
     if missing:
         raise SystemExit(f"缺少字段：{missing}")
-    pos = [text.find(k) for k in REQUIRED]
+    pos = [text.find(k) for k in required]
     if pos != sorted(pos):
-        raise SystemExit(f"字段顺序必须是 {REQUIRED}")
+        raise SystemExit(f"字段顺序必须是 {required}")
     title = first[3:].strip()
 
     # lark-cli 的 @file 只接受相对路径，所以在文件所在目录执行

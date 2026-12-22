@@ -60,7 +60,7 @@ TEXT_MAX = 20000
 LOC_RE = re.compile(r"[\w./\\-]+\.[A-Za-z]{1,8}:\d+")
 SECTION_ALIASES = {
     "结论": "conclusion", "根因": "conclusion", "结论 / 根因": "conclusion", "原因": "conclusion",
-    "根因位置": "locations", "复现步骤": "steps", "修复建议": "fix",
+    "根因位置": "locations", "复现步骤": "steps", "操作步骤": "steps", "修复建议": "fix",
     "数据依据": "evidence", "依据": "evidence", "代码版本": "code_version",
 }
 
@@ -100,15 +100,16 @@ def _call(runner, args, what):
 # ───────────────────────── 报告 ─────────────────────────
 
 def sections(body):
-    """报告正文 → {段名: 内容}。段落写法：`**复现步骤**` 换行接内容，或 `**数据依据**：一句话`。"""
+    """报告正文 → {段名: 内容}。段落写法：`**复现步骤**` 换行接内容，或 `**数据依据**：一句话`；
+    项目自定义的四段式写法用 `【操作步骤】` 这种标题，同样认。"""
     out, cur, buf = {}, None, []
-    head = re.compile(r"^\*\*(.+?)\*\*\s*[：:]?\s*(.*)$")
+    head = re.compile(r"^(?:\*\*(.+?)\*\*|【(.+?)】)\s*[：:]?\s*(.*)$")
     for line in body.splitlines():
         m = head.match(line.strip())
         if m:
             if cur:
                 out[cur] = "\n".join(buf).strip()
-            cur, buf = m.group(1).strip(), ([m.group(2)] if m.group(2) else [])
+            cur, buf = (m.group(1) or m.group(2)).strip(), ([m.group(3)] if m.group(3) else [])
         elif cur:
             buf.append(line)
     if cur:
