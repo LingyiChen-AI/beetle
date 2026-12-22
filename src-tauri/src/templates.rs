@@ -352,7 +352,16 @@ mod tests {
     fn builtin_bug_hunt_has_no_silence_rule() {
         let t = builtin("bug-hunt").unwrap();
         assert!(!t.contains("整个过程中不要输出任何文字"));
-        assert!(t.contains("### 结论") && t.contains("### 修复建议"));
+        // 群回复给一线 / 产品看：结论、影响、现在怎么做、进度；研发小节只在缺陷单（reports 文件）里
+        for s in ["### 结论", "### 影响", "### 现在可以怎么做", "### 进度"] {
+            assert!(t.contains(s), "群回复缺小节 {s}");
+        }
+        assert!(!t.contains("### 修复建议") && !t.contains("### 复现步骤"), "群回复不再套研发模板");
+        for s in ["**问题描述**", "**复现前提**", "**复现步骤**", "**预期结果**", "**实际结果**", "**验收标准**", "**修复建议**", "**数据依据**"] {
+            assert!(t.contains(s), "缺陷单结构缺 {s}");
+        }
+        assert!(t.contains("禁止出现") && t.contains("order_sub_status=10"), "群回复要有技术字段禁用清单");
+        assert!(!t.contains("【记录】"), "群回复的「记录」一节已改名「进度」");
         assert!(!t.contains("群主"));
         assert!(!t.contains("{{SCRIPTS}}"));
     }

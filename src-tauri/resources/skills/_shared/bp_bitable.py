@@ -59,7 +59,7 @@ NUMBER = ("number", "currency", "rating", "progress")
 TEXT_MAX = 20000
 LOC_RE = re.compile(r"[\w./\\-]+\.[A-Za-z]{1,8}:\d+")
 SECTION_ALIASES = {
-    "结论": "conclusion", "根因": "conclusion", "结论 / 根因": "conclusion",
+    "结论": "conclusion", "根因": "conclusion", "结论 / 根因": "conclusion", "原因": "conclusion",
     "根因位置": "locations", "复现步骤": "steps", "修复建议": "fix",
     "数据依据": "evidence", "依据": "evidence", "代码版本": "code_version",
 }
