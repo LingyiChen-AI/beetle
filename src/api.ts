@@ -197,6 +197,8 @@ export interface MeegleAiField {
   optional?: boolean;
   /** 关联工作项字段（如版本）怎么选：空 = AI 判断；min = 自动选最小版本（线上版本）；max = 自动选最新版本 */
   pick?: "" | "min" | "max";
+  /** 填写说明：什么情况选哪个选项，AI 建单时照着选 */
+  hint?: string;
 }
 
 export interface MeegleStatus {

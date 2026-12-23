@@ -942,7 +942,19 @@ def describe_plan(name, project, related=None):
             + (f"。工单标题按「{title_fmt}」自动生成，报告的 ## 标题只写缺陷简要说明，不要自己加【】前缀" if title_fmt else "")
             + "。建单前先跑 --candidates 看未关闭的老单子，是同一个 bug 就加 --same-as <工单号>"
             + (f"。分派规则：{cfg['assign_rule'].strip()}（选好用 --assignee 姓名 传）" if (cfg.get("assign_rule") or "").strip() and len(cands) > 1 else "")
-            + (f"。优先级规则：{cfg['priority_rule'].strip()}" if (cfg.get("priority_rule") or "").strip() else ""))
+            + (f"。优先级规则：{cfg['priority_rule'].strip()}" if (cfg.get("priority_rule") or "").strip() else "")
+            + _plan_hints(cfg))
+
+
+def _plan_hints(cfg):
+    """AI 判断的字段里写了「填写说明」的，按字段列在 --plan 最后（多行原样保留）。"""
+    items = [
+        f"- {f.get('field_name') or f.get('field_key')}：\n"
+        + "\n".join("  " + line.rstrip() for line in f["hint"].strip().splitlines())
+        for f in cfg.get("ai_fields") or []
+        if not _pick(f) and (f.get("hint") or "").strip()
+    ]
+    return ("\n\n字段填写说明（--field 按这里选）：\n" + "\n".join(items)) if items else ""
 
 
 def main(argv=None, *, load_runtime, client=None, out=None, err=None, now=None):

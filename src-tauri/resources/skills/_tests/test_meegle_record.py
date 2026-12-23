@@ -264,6 +264,16 @@ def test_ai_fields_fallback_and_errors(tmp_path):
 def test_plan_lists_fields_to_judge():
     s = bm.describe_plan("demo", {"record": {"meegle": True}, "meegle": AI_CFG})
     assert "--field 优先级=<P0/P1/P2>" in s and "--field 涉及端=<客户端/服务端>" in s
+    assert "字段填写说明" not in s
+
+
+def test_plan_lists_field_hints():
+    fields = [dict(f) for f in AI_CFG["ai_fields"]]
+    fields[0]["hint"] = "已经误退款选 P0\n只是慢选 P2"
+    s = bm.describe_plan("demo", {"record": {"meegle": True}, "meegle": {**AI_CFG, "ai_fields": fields}})
+    name = fields[0].get("field_name") or fields[0]["field_key"]
+    assert f"字段填写说明（--field 按这里选）：\n- {name}：\n  已经误退款选 P0\n  只是慢选 P2" in s
+    assert s.count("\n- ") == 1, "没写说明的字段不列"
 
 
 ASSIGN_CFG = {**CFG, "assignee": {"user_key": "u_li", "name": "李四"},

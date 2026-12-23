@@ -112,8 +112,12 @@ export function narrowAi(f: FF, allowed: string[], optional = false): MeegleAiFi
   return { ...aiOf(f, optional), options, fallback: options.some((o) => o.id === f.default) ? f.default : null };
 }
 
-/** 重新读取表单时保留关联字段的自动选法（最小 / 最新版本）。 */
-const keepPick = (f: MeegleAiField, prev: MeegleAiField | undefined): MeegleAiField => (prev?.pick ? { ...f, pick: prev.pick } : f);
+/** 重新读取表单 / 改可选范围时保留用户写的东西：关联字段的自动选法（最小 / 最新版本）、填写说明。 */
+const keepPick = (f: MeegleAiField, prev: MeegleAiField | undefined): MeegleAiField => ({
+  ...f,
+  ...(prev?.pick ? { pick: prev.pick } : {}),
+  ...(prev?.hint ? { hint: prev.hint } : {}),
+});
 
 /** 关联字段的选法。 */
 const PICKS: { value: "" | "min" | "max"; label: string }[] = [
@@ -143,7 +147,7 @@ export function syncFields(t: MeegleTarget, form: MeegleForm): Pick<MeegleTarget
     }
     const prev = prevAi.find((x) => x.field_key === f.field_key);
     if (prev || !FIXED_BY_DEFAULT(f.field_key, f.field_type)) {
-      ai_fields.push(prev ? narrowAi(f, prev.options.map((o) => o.id)) : aiOf(f));
+      ai_fields.push(prev ? keepPick(narrowAi(f, prev.options.map((o) => o.id)), prev) : aiOf(f));
       continue;
     }
     const opt = f.options.find((o) => o.id === f.default) ?? f.options[0];
@@ -153,7 +157,7 @@ export function syncFields(t: MeegleTarget, form: MeegleForm): Pick<MeegleTarget
     const old = t.fields.find((x) => x.field_key === f.field_key);
     const prev = prevAi.find((x) => x.field_key === f.field_key);
     if (old && (!isRelated(f.field_type) || isIdValue(old.value))) fields.push(isRelated(f.field_type) ? { ...old, field_type: f.field_type } : old);
-    else if (prev || old) ai_fields.push(prev && !isRelated(f.field_type) && f.options.length ? narrowAi(f, prev.options.map((o) => o.id), true) : keepPick(aiOf(f, true), prev));
+    else if (prev || old) ai_fields.push(keepPick(prev && !isRelated(f.field_type) && f.options.length ? narrowAi(f, prev.options.map((o) => o.id), true) : aiOf(f, true), prev));
   }
   return { fields, ai_fields };
 }
@@ -292,8 +296,10 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
     const cur = ai.find((x) => x.field_key === f.field_key)?.options.map((o) => o.id) ?? f.options.map((o) => o.id);
     const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
     if (next.length === 0) return;
-    onChange({ ...t, ai_fields: ai.map((x) => (x.field_key === f.field_key ? narrowAi(f, next, isOpt(f)) : x)) });
+    onChange({ ...t, ai_fields: ai.map((x) => (x.field_key === f.field_key ? keepPick(narrowAi(f, next, isOpt(f)), x) : x)) });
   };
+  const setHint = (key: string, hint: string) =>
+    onChange({ ...t, ai_fields: ai.map((x) => (x.field_key === key ? { ...x, hint: hint || undefined } : x)) });
   /** 切换某字段由 AI 判断 / 固定值；切到固定值时先用空间默认值占上。 */
   const setAi = (f: MeegleForm["fields"][number], on: boolean) => {
     if (on) {
@@ -541,6 +547,14 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
                       ) : (
                         <span />
                       )}
+                      {isAi && !ai.find((x) => x.field_key === f.field_key)?.pick && (
+                        <HintEditor
+                          id={`mg-hint-${k}-${f.field_key}`}
+                          fieldName={f.field_name}
+                          value={ai.find((x) => x.field_key === f.field_key)?.hint ?? ""}
+                          onChange={(v) => setHint(f.field_key, v)}
+                        />
+                      )}
                     </div>
                   );
                 })}
@@ -704,6 +718,34 @@ export function MeegleFields({ value, k, onChange }: { value: MeegleTarget | nul
         </div>
       )}
     </SubCard>
+  );
+}
+
+/** AI 判断字段的填写说明：没写时只显示一个「＋ 填写说明」链接，点开或已有内容时显示输入框；占字段行的中间两列。 */
+export function HintEditor({ id, fieldName, value, onChange }: { id: string; fieldName: string; value: string; onChange: (v: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const show = open || !!value.trim();
+  return (
+    <div style={{ gridColumn: "2 / 4", marginTop: -2 }} data-testid={id}>
+      {show ? (
+        <textarea
+          id={id}
+          className="inp"
+          rows={Math.min(8, Math.max(2, value.split("\n").length))}
+          aria-label={`${fieldName}填写说明`}
+          placeholder={`什么情况选哪个，AI 建单时照着选。例如：服务端接口报错选「服务端」；页面显示、样式问题选「WEB端」`}
+          autoFocus={open && !value}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onBlur={() => !value.trim() && setOpen(false)}
+          style={{ fontSize: 12 }}
+        />
+      ) : (
+        <button type="button" className="lnk" style={{ fontSize: 11 }} onClick={() => setOpen(true)}>
+          ＋ 填写说明
+        </button>
+      )}
+    </div>
   );
 }
 

@@ -333,6 +333,9 @@ pub struct MeegleAiField {
     /// 关联工作项字段（如「工单发现版本」）怎么选：空 = AI 判断；`min` = 自动选最小版本（线上版本）；`max` = 自动选最新版本
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pick: String,
+    /// 填写说明（自然语言）：什么情况选哪个选项、多选时怎么勾；写进项目清单和 `--plan`，AI 建单时照着选
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

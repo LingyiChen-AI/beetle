@@ -126,10 +126,11 @@ pub fn projects_block(group: &Group, projects: &BTreeMap<String, Project>) -> St
                     format!("\n  缺陷单写法（本项目建缺陷单 / issue / 任务时，正文按下面写，代替默认结构；第一行仍是 `## 标题`）：\n{body}")
                 })
                 .unwrap_or_default();
+            let hints = field_hints(p);
             format!(
                 "- `{name}`{tag}：{}（仓库 {}，分支 `{}` 取最新）
   数据源：{dbs}
-  记录方式：{}{ticket}",
+  记录方式：{}{ticket}{hints}",
                 p.description,
                 p.repo,
                 p.branch_glob,
@@ -151,6 +152,27 @@ pub const AUTO_LOCATE_HINT: &str = "下面是机器人可查的全部项目，�
 先根据问题里的项目名、产品 / 功能名、页面、接口、表名、报错等线索判断属于哪个项目（一个问题可能涉及多个项目）；\
 线索不够时选最可能的项目去查，并在回复里写明「按 X 项目查的」。不要因为某个项目不在本群常用里就拒绝或让人去改配置；\
 只有清单里完全没有相关项目时，才说明需要在客户端添加哪个项目。查库、建 issue / 工单 / 任务、写文档都按定位到的项目的配置做。";
+
+/// 建飞书项目工单时 AI 判断的字段里写了「填写说明」的：按字段列出，缩进放进该项目条目；都没写就是空串。
+fn field_hints(p: &Project) -> String {
+    let Some(m) = p.meegle.as_ref().filter(|_| p.record.meegle) else {
+        return String::new();
+    };
+    let items: Vec<String> = m
+        .ai_fields
+        .iter()
+        .filter(|f| f.pick.is_empty() && !f.hint.trim().is_empty())
+        .map(|f| {
+            let name = if f.field_name.is_empty() { &f.field_key } else { &f.field_name };
+            let body = f.hint.trim().lines().map(|l| format!("      {}", l.trim_end())).collect::<Vec<_>>().join("\n");
+            format!("    - {name}：\n{body}")
+        })
+        .collect();
+    if items.is_empty() {
+        return String::new();
+    }
+    format!("\n  工单字段填写说明（建飞书项目工单时 --field 按下面选，选项名照抄可选项）：\n{}", items.join("\n"))
+}
 
 fn one_line(s: &str) -> String {
     s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
@@ -467,6 +489,40 @@ mod tests {
         assert!(block.contains("缺陷单写法（本项目建缺陷单"), "{block}");
         assert!(block.contains("\n    【前置条件】\n    【操作步骤】"), "{block}");
         assert_eq!(block.matches("缺陷单写法").count(), 1, "没配的项目不出现：{block}");
+    }
+
+    /// 字段写了填写说明：按字段缩进列在项目条目里；没写的字段、自动选的关联字段、没勾建工单的项目都不出现。
+    #[test]
+    fn projects_block_lists_field_hints() {
+        use crate::store::config::{MeegleAiField, MeegleTarget};
+        let field = |name: &str, hint: &str, pick: &str| MeegleAiField {
+            field_key: format!("k_{name}"),
+            field_name: name.into(),
+            field_type: "select".into(),
+            hint: hint.into(),
+            pick: pick.into(),
+            ..Default::default()
+        };
+        let mut rpa = project("自动化", &[]);
+        rpa.record.meegle = true;
+        rpa.meegle = Some(MeegleTarget {
+            project_key: "pk".into(),
+            ai_fields: vec![
+                field("RPA缺陷性质", "代码写错选程序功能/逻辑缺陷\n平台改版选平台与三方黑盒适配", ""),
+                field("RPA平台", "", ""),
+                field("发现版本", "不该出现", "min"),
+            ],
+            ..Default::default()
+        });
+        let mut projects = BTreeMap::new();
+        projects.insert("rpa".to_string(), rpa.clone());
+        let block = projects_block(&group(&["rpa"]), &projects);
+        assert!(block.contains("工单字段填写说明"), "{block}");
+        assert!(block.contains("    - RPA缺陷性质：\n      代码写错选程序功能/逻辑缺陷\n      平台改版选平台与三方黑盒适配"), "{block}");
+        assert!(!block.contains("- RPA平台：") && !block.contains("不该出现"), "{block}");
+        rpa.record.meegle = false;
+        projects.insert("rpa".to_string(), rpa);
+        assert!(!projects_block(&group(&["rpa"]), &projects).contains("工单字段填写说明"));
     }
 
     #[test]

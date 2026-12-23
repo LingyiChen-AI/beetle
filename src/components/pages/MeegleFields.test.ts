@@ -71,3 +71,26 @@ describe("选填字段", () => {
     expect(r2.ai_fields).toMatchObject([{ field_key: "severity", optional: true }]);
   });
 });
+
+describe("填写说明", () => {
+  test("重新读取表单（刷新选项）时，必填和选填字段写的填写说明都保留", () => {
+    const opt = (id: string) => ({ id, name: id });
+    const prio = { ...field("priority", "优先级", "select"), options: [opt("P0"), opt("P1")] };
+    const sev = { ...field("severity", "严重程度", "select"), options: [opt("高"), opt("低")] };
+    const form = { fields: [prio], optional: [sev], roles: [], suggested_role: null } as unknown as MeegleForm;
+    const t: MeegleTarget = {
+      ...emptyMeegle(),
+      project_key: "pk",
+      ai_fields: [
+        { field_key: "priority", field_name: "优先级", field_type: "select", options: [opt("P0")], fallback: null, hint: "误退款选 P0" },
+        { field_key: "severity", field_name: "严重程度", field_type: "select", options: [opt("高")], fallback: null, optional: true, hint: "资损选高" },
+      ],
+    };
+    const r = syncFields(t, form);
+    expect(r.ai_fields.map((f) => [f.field_key, f.hint])).toEqual([
+      ["priority", "误退款选 P0"],
+      ["severity", "资损选高"],
+    ]);
+    expect(r.ai_fields[0].options.map((o) => o.id)).toEqual(["P0"]);
+  });
+});
