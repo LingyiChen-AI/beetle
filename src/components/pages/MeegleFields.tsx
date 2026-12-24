@@ -88,13 +88,13 @@ const aiOf = (f: FF, optional = false): MeegleAiField => ({
 /** 关联工作项字段的固定值必须是工作项 id（单个数字或数字数组 JSON）；旧配置里的版本文字不算。 */
 const isIdValue = (v: string) => /^\d+$/.test(v) || /^\[\s*\d+(\s*,\s*\d+)*\s*\]$/.test(v);
 
-/** 固定值：多选存 JSON 数组字符串；关联工作项字段带上类型，建单脚本据此换成数字 id。 */
+/** 固定值：多选存 JSON 数组字符串；关联工作项、多选字段带上类型，建单脚本据此换成接口要的格式。 */
 const fixedOf = (f: FF, opt: Opt): MeegleTarget["fields"][number] => ({
   field_key: f.field_key,
   field_name: f.field_name,
   value: isMulti(f.field_type) || (isRelated(f.field_type) && f.field_type.includes("multi")) ? JSON.stringify([opt.id]) : opt.id,
   label: opt.name,
-  ...(isRelated(f.field_type) ? { field_type: f.field_type } : {}),
+  ...(isRelated(f.field_type) || isMulti(f.field_type) ? { field_type: f.field_type } : {}),
 });
 
 const isMulti = (ty: string) => (ty.startsWith("multi") || ty === "tree_multi_select") && ty !== "multi_text";

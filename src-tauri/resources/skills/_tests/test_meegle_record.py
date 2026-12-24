@@ -241,7 +241,31 @@ def test_ai_fields_map_option_names_to_ids(tmp_path):
     assert code == 0, err
     f = cli.created_fields()
     assert (f["priority"], f["bug_classification"], f["template"]) == ("1", "s1", "t1")
-    assert json.loads(f["business"]) == ["b1"]
+    assert json.loads(f["business"]) == [{"option_id": "b1"}], "多选字段传 option_id 对象数组"
+
+
+def test_multi_select_accepts_several_options():
+    opts = [{"id": "t1", "name": "误判存疑(未提交却封存)"}, {"id": "t2", "name": "异常吞原文/缺诊断"}, {"id": "t3", "name": "新旧补丁冲突"}]
+    cfg = {"ai_fields": [{"field_key": "tags", "field_name": "标签", "field_type": "multi_select", "options": opts, "optional": True},
+                         {"field_key": "plat", "field_name": "平台", "field_type": "multi-select",
+                          "options": [{"id": "p1", "name": "淘宝"}, {"id": "p2", "name": "IM"}], "optional": True}]}
+    labels = {}
+    v = bm.resolve_ai_fields(cfg, {"标签": "误判存疑(未提交却封存)、异常吞原文/缺诊断，新旧补丁冲突、t1", "平台": "淘宝"}, labels)
+    assert json.loads(v["tags"]) == [{"option_id": "t1"}, {"option_id": "t2"}, {"option_id": "t3"}], "多个用、或逗号隔开，重复的去掉"
+    assert json.loads(v["plat"]) == [{"option_id": "p1"}], "meta-fields 的 multi-select 写法也认"
+    assert labels["标签"] == "误判存疑(未提交却封存)、异常吞原文/缺诊断、新旧补丁冲突"
+    try:
+        bm.resolve_ai_fields(cfg, {"标签": "新旧补丁冲突、不存在的标签"})
+        raise AssertionError("应该报不是可选项")
+    except bm.MeegleError as e:
+        assert "标签=不存在的标签 不是可选项" in str(e)
+    assert "可多选，多个用、隔开" in bm._plan_field(cfg["ai_fields"][0], {})
+
+
+def test_fixed_multi_select_value_converted():
+    assert json.loads(bm._fixed_value({"field_key": "tags", "value": '["b1"]', "field_type": "multi_select"})) == [{"option_id": "b1"}]
+    assert json.loads(bm._fixed_value({"field_key": "tags", "value": '["b1"]', "field_type": "tree_multi_select"})) == ["b1"]
+    assert bm._fixed_value({"field_key": "tags", "value": '["b1"]'}) == '["b1"]', "没有类型的旧配置原样传"
 
 
 def test_ai_fields_fallback_and_errors(tmp_path):

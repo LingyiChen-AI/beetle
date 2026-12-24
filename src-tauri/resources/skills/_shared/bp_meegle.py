@@ -525,8 +525,33 @@ def parse_field_args(items):
     return out
 
 
+def _ty(ty):
+    """字段类型统一成下划线写法（meta-fields 返回 multi-select，meta-create-fields 返回 multi_select）。"""
+    return (ty or "").strip().lower().replace("-", "_")
+
+
 def _is_multi(ty):
-    return ((ty or "").startswith("multi") or ty == "tree_multi_select") and ty != "multi_text"
+    t = _ty(ty)
+    return (t.startswith("multi") or t == "tree_multi_select") and t != "multi_text"
+
+
+def _option_value(ids, ty):
+    """选择类字段的值（接口要求一律是字符串）：单选传 option_id；
+    多选传 `[{"option_id": ...}]` 的 JSON 字符串；树形多选传 option_id 数组的 JSON 字符串（不能是对象数组）。"""
+    t = _ty(ty)
+    if t == "tree_multi_select":
+        return json.dumps([str(i) for i in ids])
+    if _is_multi(t):
+        return json.dumps([{"option_id": str(i)} for i in ids])
+    return ids[0]
+
+
+_MULTI_SPLIT = re.compile(r"\s*[、，,；;\n]\s*")
+
+
+def _split_multi(raw):
+    """多选字段一次给多个选项：用「、」逗号或分号隔开。"""
+    return [x for x in _MULTI_SPLIT.split(str(raw)) if x.strip()]
 
 
 TREE_SEP = " › "  # 树形（级联）选项展开后的「父级 › 子级」分隔，和客户端 meegle.rs 的 TREE_SEP 一致
@@ -623,7 +648,14 @@ def _fixed_value(f):
     """固定值字段：关联工作项（界面里选了某个版本）统一整理成 `_related_value` 的格式。"""
     v = f["value"]
     if not is_related(f.get("field_type")):
-        return v
+        if not _is_multi(f.get("field_type")):
+            return v
+        try:  # 多选固定值存的是 option_id 数组，按字段类型换成接口要的格式
+            ids = json.loads(v) if str(v).startswith("[") else [v]
+        except ValueError:
+            return v
+        ids = [i.get("option_id") if isinstance(i, dict) else i for i in ids]
+        return _option_value(ids, f.get("field_type")) if ids and all(ids) else v
     try:
         ids = json.loads(v) if str(v).startswith("[") else [v]
         ids = [int(x) for x in ids]
@@ -646,7 +678,7 @@ def resolve_ai_fields(cfg, given, labels=None):
             if f.get("optional"):
                 continue  # 手动加的非必填字段：没给值就不填
             if f.get("fallback"):
-                values[key] = json.dumps([f["fallback"]]) if _is_multi(f.get("field_type")) else f["fallback"]
+                values[key] = _option_value([f["fallback"]], f.get("field_type"))
                 if labels is not None:
                     labels[name] = next((o["name"] for o in opts if str(o["id"]) == str(f["fallback"])), str(f["fallback"]))
             else:
@@ -657,13 +689,21 @@ def resolve_ai_fields(cfg, given, labels=None):
             if labels is not None:
                 labels[name] = raw
             continue
-        hit = match_option(opts, raw)
-        if not hit:
-            problems.append(f"{name}={raw} 不是可选项（可选：{'/'.join(o['name'] for o in opts)}）")
+        whole = match_option(opts, raw)
+        parts = [raw] if whole or not _is_multi(f.get("field_type")) else _split_multi(raw)
+        hits, bad = [], []
+        for p in parts:
+            h = whole or match_option(opts, p)
+            if not h:
+                bad.append(p)
+            elif h not in hits:
+                hits.append(h)
+        if bad:
+            problems.append(f"{name}={'、'.join(bad)} 不是可选项（可选：{'/'.join(o['name'] for o in opts)}）")
             continue
-        values[key] = json.dumps([hit["id"]]) if _is_multi(f.get("field_type")) else hit["id"]
+        values[key] = _option_value([h["id"] for h in hits], f.get("field_type"))
         if labels is not None:
-            labels[name] = hit["name"]
+            labels[name] = "、".join(h["name"] for h in hits)
     # 自动选的字段 AI 传了也不算错（不用它的值）
     unknown = [k for k in given if not any(k in (f.get("field_name"), f.get("field_key")) for f in cfg.get("ai_fields") or [])]
     if unknown:
@@ -895,6 +935,8 @@ def _auto_pick_name(f, related):
 
 def _plan_field(f, related):
     opt = "；选填，不确定就不传" if f.get("optional") else ""
+    if _is_multi(f.get("field_type")) and not is_related(f.get("field_type")):
+        opt = "；可多选，多个用、隔开" + opt
     return f"--field {f.get('field_name') or f.get('field_key')}=<{_plan_choices(f, related)}{opt}>"
 
 
