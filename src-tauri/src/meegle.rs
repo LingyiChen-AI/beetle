@@ -482,6 +482,8 @@ pub struct LarkUserHit {
     pub open_id: String,
     pub name: String,
     pub department: String,
+    /// 企业邮箱（没有时为个人邮箱 / 空）；私聊白名单按它换出机器人应用下的用户 ID
+    pub email: String,
 }
 
 #[tauri::command]
@@ -504,7 +506,7 @@ pub async fn lark_users(query: String) -> Result<Vec<LarkUserHit>, String> {
         Ok(cli
             .search_users(&q)?
             .into_iter()
-            .map(|(open_id, name, department)| LarkUserHit { open_id, name, department })
+            .map(|(open_id, name, department, email)| LarkUserHit { open_id, name, department, email })
             .collect())
     })
     .await

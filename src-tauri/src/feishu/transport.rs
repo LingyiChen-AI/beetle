@@ -523,6 +523,50 @@ impl Client {
         self.send_content(&format!("{api}/open-apis/im/v1/messages?receive_id_type=chat_id"), body).await
     }
 
+    /// 按邮箱查用户 ID（`id_type` 为 union_id / open_id，open_id 是本应用下的）；查不到（不在应用可用范围、邮箱不对）返回 None。
+    /// 需要应用开通 `contact:user.id:readonly`（否则 99991672）。
+    pub async fn user_id_by_email(&self, email: &str, id_type: &str) -> Result<Option<String>, String> {
+        #[derive(Deserialize)]
+        struct Resp {
+            code: i64,
+            #[serde(default)]
+            msg: String,
+            data: Option<Data>,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            #[serde(default)]
+            user_list: Vec<Item>,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            #[serde(default)]
+            user_id: Option<String>,
+        }
+        let email = email.trim();
+        if email.is_empty() || !email.contains('@') {
+            return Err("这个人在通讯录里没有邮箱，没法加进白名单".into());
+        }
+        let url = Url::parse_with_params(&format!("{}/open-apis/contact/v3/users/batch_get_id", self.api), &[("user_id_type", id_type)])
+            .map_err(|e| format!("查用户 ID 的地址不合法：{e}"))?;
+        let token = self.tenant_token().await?;
+        let req = self.http()?.post(url).bearer_auth(token).json(&serde_json::json!({ "emails": [email] }));
+        let resp: Resp = request_json(req, "查用户 ID").await.map_err(|e| {
+            if e.contains("99991672") {
+                format!("{e}；机器人应用要开通「通过手机号或邮箱获取用户 ID」权限（contact:user.id:readonly）并发布版本")
+            } else {
+                e
+            }
+        })?;
+        if resp.code == 99991672 {
+            return Err("机器人应用缺少「通过手机号或邮箱获取用户 ID」权限（contact:user.id:readonly），开通并发布版本后再试".into());
+        }
+        if resp.code != 0 {
+            return Err(format!("查用户 ID 失败（飞书错误码 {}）{}", resp.code, resp.msg));
+        }
+        Ok(resp.data.and_then(|d| d.user_list.into_iter().find_map(|i| i.user_id.filter(|s| !s.is_empty()))))
+    }
+
     /// 群成员（open_id, 名字），翻页取全。需要应用开通 `im:chat.members:read` / `im:chat:readonly` 之一（否则 99991672）。
     pub async fn chat_members(&self, chat_id: &str) -> Result<Vec<(String, String)>, String> {
         if !valid_message_id(chat_id) {
@@ -1521,6 +1565,27 @@ mod tests {
             }
         });
         (base, seen)
+    }
+
+    #[tokio::test]
+    async fn user_id_by_email_posts_emails_and_reads_user_id() {
+        let (base, seen) = mock_feishu(r#"{"code":0,"data":{"user_list":[{"email":"a@x.com","user_id":"on_a"}]}}"#).await;
+        let client = Client::with_base_url(Config { app_id: "cli_test".into(), app_secret: "secret".into() }, &base);
+        assert_eq!(client.user_id_by_email(" a@x.com ", "union_id").await.unwrap().as_deref(), Some("on_a"));
+        let reqs = seen.lock().unwrap().clone();
+        let r = reqs.iter().find(|l| l.starts_with("POST /open-apis/contact/v3/users/batch_get_id?user_id_type=union_id")).expect("请求了 batch_get_id");
+        assert!(r.contains(r#""emails":["a@x.com"]"#), "{r}");
+        assert!(client.user_id_by_email("", "union_id").await.unwrap_err().contains("没有邮箱"));
+    }
+
+    #[tokio::test]
+    async fn user_id_by_email_missing_user_and_missing_permission() {
+        let (base, _) = mock_feishu(r#"{"code":0,"data":{"user_list":[{"email":"a@x.com"}]}}"#).await;
+        let client = Client::with_base_url(Config { app_id: "cli_test".into(), app_secret: "secret".into() }, &base);
+        assert_eq!(client.user_id_by_email("a@x.com", "union_id").await.unwrap(), None, "不在可用范围：没有 user_id");
+        let (base, _) = mock_feishu(r#"{"code":99991672,"msg":"Access denied"}"#).await;
+        let client = Client::with_base_url(Config { app_id: "cli_test".into(), app_secret: "secret".into() }, &base);
+        assert!(client.user_id_by_email("a@x.com", "union_id").await.unwrap_err().contains("contact:user.id:readonly"));
     }
 
     #[tokio::test]

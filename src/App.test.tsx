@@ -304,6 +304,28 @@ describe("工作台 tab", () => {
     expect(await within(card).findByText(/白名单里还没有人/)).toBeInTheDocument();
   });
 
+  test("设置：私聊白名单直接搜人选中加入", async () => {
+    const user = { union_id: "on_hj", open_id: "ou_hj_bot", name: "黄谨", added_at: Date.now() };
+    setHandlers(
+      baseHandlers({
+        lark_users: [
+          { open_id: "ou_hj_cli", name: "黄谨", department: "研发二部", email: "hj@corp.com" },
+          { open_id: "ou_noemail", name: "黄某", department: "外包", email: "" },
+        ],
+        add_p2p_user: { allow: [user], requests: [] },
+      }),
+    );
+    render(<App />);
+    await userEvent.click(await screen.findByRole("tab", { name: /设置/ }));
+    const card = await screen.findByTestId("p2p-access");
+    await userEvent.type(within(card).getByPlaceholderText(/搜索姓名/), "黄");
+    const opt = await within(card).findByRole("option", { name: /黄谨/ });
+    expect(within(card).queryByRole("option", { name: /黄某/ })).toBeNull();
+    await userEvent.click(opt);
+    expect(callsOf("add_p2p_user")).toEqual([{ botId: "b1", email: "hj@corp.com", name: "黄谨" }]);
+    expect(await within(card).findByRole("button", { name: "把 黄谨 移出白名单" })).toBeInTheDocument();
+  });
+
   test("设置：取不到名字的被拒记录显示 ID 并可填备注名后加入", async () => {
     const req = { union_id: "on_x123456789", open_id: "ou_x", name: "", text: "你好", at_ms: Date.now(), count: 1 };
     setHandlers(baseHandlers({ get_p2p_access: { allow: [], requests: [req] }, allow_p2p: { allow: [], requests: [] } }));

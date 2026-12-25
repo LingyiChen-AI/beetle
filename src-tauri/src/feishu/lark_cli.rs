@@ -202,8 +202,8 @@ impl LarkCli {
             .unwrap_or_default())
     }
 
-    /// 按姓名 / 拼音 / 邮箱搜通讯录：(open_id, 姓名, 部门)。
-    pub fn search_users(&self, query: &str) -> Result<Vec<(String, String, String)>, String> {
+    /// 按姓名 / 拼音 / 邮箱搜通讯录：(open_id, 姓名, 部门, 邮箱)。open_id 属于 lark-cli 应用；邮箱优先企业邮箱，没有为空。
+    pub fn search_users(&self, query: &str) -> Result<Vec<(String, String, String, String)>, String> {
         let v = self.run_json(&["contact", "+search-user", "--as", "user", "--query", query, "--page-size", "10"])?;
         let strip = |s: &str| s.replace("<h>", "").replace("</h>", "");
         Ok(v.pointer("/data/users")
@@ -215,6 +215,12 @@ impl LarkCli {
                             u["open_id"].as_str()?.to_string(),
                             strip(u["localized_name"].as_str().or(u["name"].as_str()).unwrap_or_default()),
                             strip(u["department"].as_str().unwrap_or_default()),
+                            u["enterprise_email"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .or(u["email"].as_str())
+                                .unwrap_or_default()
+                                .to_string(),
                         ))
                     })
                     .collect()

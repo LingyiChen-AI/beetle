@@ -975,6 +975,10 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       }
       return delay(structuredClone(p2pAccess));
     }
+    case "add_p2p_user":
+      if (!p2pAccess.allow.some((u) => u.name === a.name))
+        p2pAccess.allow.push({ union_id: `on_${String(a.email)}`, open_id: `ou_${String(a.email)}`, name: String(a.name), added_at: Date.now() });
+      return delay(structuredClone(p2pAccess));
     case "revoke_p2p":
       p2pAccess.allow = p2pAccess.allow.filter((u) => (u.union_id || u.open_id) !== a.key);
       return delay(structuredClone(p2pAccess));
@@ -1218,7 +1222,7 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
         { guid: "tl_2", name: "调研" },
       ]);
     case "lark_users":
-      return delay(String(a.query).trim() ? [{ open_id: "ou_1", name: "王五", department: "研发部" }] : []);
+      return delay(String(a.query).trim() ? [{ open_id: "ou_1", name: "王五", department: "研发部", email: "wangwu@example.com" }] : []);
     case "check_issue_token": {
       const p = a.project as ProjectsView["projects"][string];
       const github = p.repo.includes("github.com");

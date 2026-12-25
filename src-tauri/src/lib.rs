@@ -126,6 +126,7 @@ pub fn run() {
             commands_ext::set_runtime_settings,
             p2p_access::get_p2p_access,
             p2p_access::allow_p2p,
+            p2p_access::add_p2p_user,
             p2p_access::revoke_p2p,
             commands_ext::env_fix,
             commands_ext::list_templates,

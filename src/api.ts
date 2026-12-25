@@ -109,6 +109,8 @@ export interface P2pAccessView {
 }
 export const getP2pAccess = (botId: string) => invoke<P2pAccessView>("get_p2p_access", { botId });
 export const allowP2p = (botId: string, key: string, name: string | null) => invoke<P2pAccessView>("allow_p2p", { botId, key, name });
+/** 搜人选中后加进私聊白名单：后端用机器人应用按邮箱查用户 ID（需要 contact:user.id:readonly 权限）。 */
+export const addP2pUser = (botId: string, email: string, name: string) => invoke<P2pAccessView>("add_p2p_user", { botId, email, name });
 export const revokeP2p = (botId: string, key: string) => invoke<P2pAccessView>("revoke_p2p", { botId, key });
 
 export type BotState =
@@ -189,6 +191,8 @@ export interface LarkUserHit {
   open_id: string;
   name: string;
   department: string;
+  /** 企业邮箱（没有为空）；私聊白名单按它换出机器人应用下的用户 ID */
+  email?: string;
 }
 
 /** 飞书项目工单配置（src-tauri/src/store/config.rs MeegleTarget）：登录 meegle 后从 CLI 拉出来选。 */

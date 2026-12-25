@@ -386,7 +386,7 @@ export default function ConfigTab({
           </div>
         </div>
 
-        <P2pAccessCard botId={view.bot.id} />
+        <P2pAccessCard botId={view.bot.id} appId={view.bot.app_id} />
 
         <div className="card" style={{ padding: 16, gridColumn: "1 / -1" }}>
           <div style={{ fontWeight: 600 }}>禁止清单（追加）</div>

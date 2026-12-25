@@ -1,9 +1,11 @@
-// 机器人设置里的「私聊白名单」：默认只有主人能私聊机器人；别人私聊会收到提示并记进「最近被拒的私聊」，
-// 在这里点一下加进白名单（立即生效，不用重启机器人），也可以随时移出。
+// 机器人设置里的「私聊白名单」：默认只有主人能私聊机器人。在这里搜人直接加进白名单（立即生效，不用重启机器人），
+// 也可以随时移出；别人私聊被拒时会收到提示并出现在「最近被拒的私聊」里，也能一键加入。
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { UserMinus, UserPlus } from "lucide-react";
-import { useEffect, useState } from "react";
-import { allowP2p, errText, getP2pAccess, revokeP2p, type P2pAccessView, type P2pRequest, type P2pUser } from "../../api";
+import { useCallback, useEffect, useState } from "react";
+import { addP2pUser, allowP2p, errText, getP2pAccess, larkUsers, revokeP2p, type P2pAccessView, type P2pRequest, type P2pUser } from "../../api";
 import { useToast } from "../common";
+import { PersonPicker, type PersonHit } from "../pages/PersonPicker";
 
 const shortId = (id: string) => (id.length > 16 ? `${id.slice(0, 16)}…` : id);
 const who = (u: { name: string; union_id: string; open_id: string }) => u.name || shortId(u.union_id || u.open_id);
@@ -59,7 +61,7 @@ function AllowRow({ user, busy, onRevoke }: { user: P2pUser; busy: boolean; onRe
   );
 }
 
-export default function P2pAccessCard({ botId }: { botId: string }) {
+export default function P2pAccessCard({ botId, appId }: { botId: string; appId: string }) {
   const toast = useToast();
   const [data, setData] = useState<P2pAccessView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +76,13 @@ export default function P2pAccessCard({ botId }: { botId: string }) {
       alive = false;
     };
   }, [botId]);
+
+  // 候选只列有邮箱的人（按邮箱换机器人应用下的用户 ID）；id 用邮箱
+  const searchUsers = useCallback(
+    async (q: string): Promise<PersonHit[]> =>
+      (await larkUsers(q)).filter((u) => !!u.email).map((u) => ({ id: u.email as string, name: u.name, sub: [u.department, u.email].filter(Boolean).join(" · ") })),
+    [],
+  );
 
   const run = async (f: () => Promise<P2pAccessView>, ok: string) => {
     setBusy(true);
@@ -91,8 +100,24 @@ export default function P2pAccessCard({ botId }: { botId: string }) {
     <div className="card" style={{ padding: 16, gridColumn: "1 / -1" }} data-testid="p2p-access">
       <div style={{ fontWeight: 600 }}>私聊白名单</div>
       <div style={{ color: "var(--muted)", fontSize: 12, margin: "2px 0 10px" }}>
-        默认只有你能私聊这个机器人。别人私聊会收到「请联系机器人主人」的提示，并出现在下面的「最近被拒的私聊」里，点「加入白名单」后对方就能私聊使用
-        （和你私聊自测一样，能查所有项目），立即生效，不用重启机器人。
+        默认只有你能私聊这个机器人。搜人加进白名单后对方就能私聊使用（和你私聊自测一样，能查所有项目），立即生效，不用重启机器人。
+        加人要机器人应用开通「通过手机号或邮箱获取用户 ID」权限：
+        <button
+          type="button"
+          className="lnk"
+          onClick={() => void openUrl(`https://open.feishu.cn/app/${appId}/auth?q=contact:user.id:readonly&op_from=openapi&token_type=tenant`)}
+        >
+          去开通
+        </button>
+      </div>
+      <div style={{ maxWidth: 360, marginBottom: 6 }}>
+        <PersonPicker
+          id={`p2p-add-${botId}`}
+          placeholder="搜索姓名、拼音或邮箱，选中即加入白名单"
+          value={null}
+          search={searchUsers}
+          onChange={(v) => v && void run(() => addP2pUser(botId, v.id, v.name), `已把 ${v.name} 加入白名单`)}
+        />
       </div>
       {error && <div style={{ color: "var(--danger-fg)", fontSize: 12 }}>读取私聊白名单失败：{error}</div>}
       {data && (

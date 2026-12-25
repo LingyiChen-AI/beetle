@@ -162,6 +162,31 @@ pub fn allow_at(path: &Path, bot_id: &str, key: &str, name: Option<String>, now_
     view_at(path, bot_id)
 }
 
+/// 直接把一个人加进白名单（配置页搜人选中后调用；ID 已经用机器人应用查好）。被拒记录里有这个人就一并去掉。
+pub fn add_user_at(path: &Path, bot_id: &str, user: P2pUser) -> Result<P2pAccessView, String> {
+    if user.key().is_empty() {
+        return Err("没有取到这个人的用户 ID".into());
+    }
+    config::update(|cfg| {
+        let bot = cfg.bots.iter_mut().find(|b| b.id == bot_id).ok_or("机器人不存在")?;
+        match bot.p2p_allow.iter_mut().find(|u| u.key() == user.key()) {
+            // 已经在名单里：更新名字和 open_id（之前从被拒记录加的可能没名字）
+            Some(u) => {
+                if !user.name.is_empty() {
+                    u.name = user.name.clone();
+                }
+                if u.open_id.is_empty() {
+                    u.open_id = user.open_id.clone();
+                }
+            }
+            None => bot.p2p_allow.push(user.clone()),
+        }
+        Ok(())
+    })?;
+    let _ = take_request(path, bot_id, user.key());
+    view_at(path, bot_id)
+}
+
 /// 从白名单里移除。
 pub fn revoke_at(path: &Path, bot_id: &str, key: &str) -> Result<P2pAccessView, String> {
     config::update(|cfg| {
@@ -184,6 +209,30 @@ pub async fn get_p2p_access(bot_id: String) -> Result<P2pAccessView, String> {
 #[tauri::command]
 pub async fn allow_p2p(bot_id: String, key: String, name: Option<String>) -> Result<P2pAccessView, String> {
     crate::commands::blocking(move || allow_at(&store_path(), &bot_id, &key, name, now_ms())).await
+}
+
+/// 配置页搜人选中后加白名单：用机器人自己的应用身份按邮箱查 union_id（跨应用一致）和本应用下的 open_id。
+#[tauri::command]
+pub async fn add_p2p_user(bot_id: String, email: String, name: String) -> Result<P2pAccessView, String> {
+    let id = bot_id.clone();
+    let app_id = crate::commands::blocking(move || {
+        let cfg = config::load()?;
+        cfg.bots.iter().find(|b| b.id == id).map(|b| b.app_id.clone()).ok_or_else(|| "机器人不存在".to_string())
+    })
+    .await?;
+    let secret = crate::commands::blocking({
+        let app_id = app_id.clone();
+        move || crate::store::secrets::app_secret(&app_id)
+    })
+    .await?;
+    let client = crate::feishu::transport::Client::new(crate::feishu::transport::Config { app_id, app_secret: secret });
+    let union_id = client
+        .user_id_by_email(&email, "union_id")
+        .await?
+        .ok_or("机器人应用查不到这个人（可能不在飞书应用的可用范围里，到开发者后台「可用范围」里加上）")?;
+    let open_id = client.user_id_by_email(&email, "open_id").await.ok().flatten().unwrap_or_default();
+    let user = P2pUser { union_id, open_id, name: name.trim().to_string(), added_at: now_ms() };
+    crate::commands::blocking(move || add_user_at(&store_path(), &bot_id, user)).await
 }
 
 #[tauri::command]
@@ -260,6 +309,24 @@ mod tests {
         let v = revoke_at(&p, "b1", "on_a").unwrap();
         assert!(v.allow.is_empty());
         assert!(config::load().unwrap().bots[0].p2p_allow.is_empty());
+    }
+
+    #[test]
+    fn add_user_directly_dedupes_and_clears_matching_request() {
+        let _home = crate::test_support::test_home();
+        seed_bot();
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("r.json");
+        record_request_at(&p, "b1", req("on_a", "hi", 1));
+        let u = |name: &str| P2pUser { union_id: "on_a".into(), open_id: "ou_a".into(), name: name.into(), added_at: 5 };
+        let v = add_user_at(&p, "b1", u("")).unwrap();
+        assert_eq!(v.allow.len(), 1);
+        assert!(v.requests.is_empty(), "被拒记录里的同一个人一并去掉");
+        let v = add_user_at(&p, "b1", u("黄谨")).unwrap();
+        assert_eq!(v.allow.len(), 1, "重复添加不重复");
+        assert_eq!(v.allow[0].name, "黄谨", "补上名字");
+        let empty = P2pUser { union_id: String::new(), open_id: String::new(), name: "x".into(), added_at: 0 };
+        assert!(add_user_at(&p, "b1", empty).is_err());
     }
 
     #[test]
