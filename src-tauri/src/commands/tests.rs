@@ -160,6 +160,7 @@ fn save_bot_keeps_groups_and_owner_registered_meanwhile() {
     let _home = test_home();
     let mut b = Bot::new_default("b1", "旧名", "cli_a");
     b.groups.push(group("oc_auto", &[]));
+    b.p2p_allow.push(crate::store::config::P2pUser { union_id: "on_a".into(), open_id: "ou_a".into(), name: "A".into(), added_at: 1 });
     seed(AppConfig { bots: vec![b], owner_open_id: Some("ou_owner".into()), ..AppConfig::default() });
 
     // 界面拿到的是旧快照：不带自动接入的群
@@ -172,6 +173,7 @@ fn save_bot_keeps_groups_and_owner_registered_meanwhile() {
     assert_eq!(cfg.bots[0].name, "新名");
     assert_eq!(cfg.bots[0].timeout_minutes, 45);
     assert_eq!(cfg.bots[0].groups.len(), 1, "群由 save_group 管，save_bot 不能冲掉自动接入的群");
+    assert_eq!(cfg.bots[0].p2p_allow.len(), 1, "私聊白名单由配置页按钮管，save_bot 不能冲掉");
     assert_eq!(cfg.owner_open_id.as_deref(), Some("ou_owner"));
 }
 

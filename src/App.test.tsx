@@ -281,6 +281,41 @@ describe("工作台 tab", () => {
     expect(callsOf("save_bot")[0]).toMatchObject({ bot: { id: "b1", auto_onboard: false }, appSecret: null });
   });
 
+  test("设置：私聊白名单从被拒记录里加人、移除", async () => {
+    const req = { union_id: "on_hj", open_id: "ou_hj", name: "黄谨", text: "怎么给客户创建一个 VOC 客户画像分析的agent", at_ms: Date.now(), count: 2 };
+    const user = { union_id: "on_hj", open_id: "ou_hj", name: "黄谨", added_at: Date.now() };
+    setHandlers(
+      baseHandlers({
+        get_p2p_access: { allow: [], requests: [req] },
+        allow_p2p: { allow: [user], requests: [] },
+        revoke_p2p: { allow: [], requests: [] },
+      }),
+    );
+    render(<App />);
+    await userEvent.click(await screen.findByRole("tab", { name: /设置/ }));
+    const card = await screen.findByTestId("p2p-access");
+    expect(await within(card).findByText("黄谨")).toBeInTheDocument();
+    expect(within(card).getByText(/怎么给客户创建一个 VOC/)).toBeInTheDocument();
+    expect(within(card).getByText(/私聊过 2 次/)).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "把 黄谨 加入白名单" }));
+    expect(callsOf("allow_p2p")).toEqual([{ botId: "b1", key: "on_hj", name: null }]);
+    await userEvent.click(await within(card).findByRole("button", { name: "把 黄谨 移出白名单" }));
+    expect(callsOf("revoke_p2p")).toEqual([{ botId: "b1", key: "on_hj" }]);
+    expect(await within(card).findByText(/白名单里还没有人/)).toBeInTheDocument();
+  });
+
+  test("设置：取不到名字的被拒记录显示 ID 并可填备注名后加入", async () => {
+    const req = { union_id: "on_x123456789", open_id: "ou_x", name: "", text: "你好", at_ms: Date.now(), count: 1 };
+    setHandlers(baseHandlers({ get_p2p_access: { allow: [], requests: [req] }, allow_p2p: { allow: [], requests: [] } }));
+    render(<App />);
+    await userEvent.click(await screen.findByRole("tab", { name: /设置/ }));
+    const card = await screen.findByTestId("p2p-access");
+    await within(card).findByText(/on_x123456789/);
+    await userEvent.type(within(card).getByLabelText("备注名"), "张三");
+    await userEvent.click(within(card).getByRole("button", { name: /加入白名单/ }));
+    expect(callsOf("allow_p2p")).toEqual([{ botId: "b1", key: "on_x123456789", name: "张三" }]);
+  });
+
   test("设置：保存带上密钥与禁止清单，留空密钥表示不修改", async () => {
     setHandlers(baseHandlers({ save_bot: (a: Record<string, unknown>) => a.bot }));
     render(<App />);

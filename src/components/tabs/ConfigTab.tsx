@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { deleteBot, errText, listEngineModels, saveBot, startBot, stopBot, type Bot, type BotView, type ModelOption, type TriggerMode } from "../../api";
 import { useToast } from "../common";
 import { Checkbox, NumberInput, Segmented, Select, useConfirm, type SelectOption } from "../ui";
+import P2pAccessCard from "./P2pAccessCard";
 
 export const TRIGGER_MODES: [TriggerMode, string][] = [
   ["mention", "@ 机器人"],
@@ -384,6 +385,8 @@ export default function ConfigTab({
             </button>
           </div>
         </div>
+
+        <P2pAccessCard botId={view.bot.id} />
 
         <div className="card" style={{ padding: 16, gridColumn: "1 / -1" }}>
           <div style={{ fontWeight: 600 }}>禁止清单（追加）</div>

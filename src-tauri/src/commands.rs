@@ -184,6 +184,7 @@ pub fn save_bot_impl(mut bot: Bot, secret: Option<String>) -> Result<Bot, String
                 }
                 old_app_id = Some(cfg.bots[i].app_id.clone());
                 bot.groups = cfg.bots[i].groups.clone();
+                bot.p2p_allow = cfg.bots[i].p2p_allow.clone();
                 cfg.bots[i] = bot.clone();
             }
             None => cfg.bots.push(bot.clone()),

@@ -12,6 +12,8 @@ pub const QUEUED: &str = "前面还有 {n} 个任务，排队中，轮到时会�
 pub const STARTED: &str = "开始制作，最长 {minutes} 分钟，做完会把结果发在这里。";
 pub const CANCELLED: &str = "这次排查已被机器人主人取消。";
 pub const GROUP_NOT_ENABLED: &str = "本群还没有接入，请联系机器人主人。";
+/// 不在私聊白名单里的人私聊机器人时的回复（同一个人 10 分钟内只回一次）。
+pub const P2P_NOT_ALLOWED: &str = "这个机器人只接受主人和白名单里的人私聊，可以到已接入的群里 @ 我；需要私聊请联系机器人主人把你加进白名单。";
 /// 只认 PR 链接的机器人被主人 @ 接入新群时，接在用法提示前面。
 pub const ONBOARDED: &str = "已接入本群。";
 /// 只认 PR 链接的机器人被 @ 了但消息里没有 PR 链接。

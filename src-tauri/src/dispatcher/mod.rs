@@ -32,6 +32,8 @@ pub enum Decision {
     Ignore(&'static str),
     /// 这个 PR 窗口期内已经审过 / 正在审（`run_id` 是那次运行），只回一句不重复审。
     RecentPr { url: String, run_id: String },
+    /// 不是主人、也不在私聊白名单里的人私聊：记进「最近被拒的私聊」并回一句提示（见 `p2p_access`）。
+    P2pDenied,
 }
 
 /// 最近 N 个 message_id 的去重集合（先进先出淘汰）。
@@ -132,8 +134,8 @@ pub fn decide_all(
         return vec![Decision::Ignore("no-mention")];
     }
     let is_owner = is_owner(msg, owner_union_id);
-    if !msg.is_group && !is_owner {
-        return vec![Decision::Ignore("p2p-not-owner")];
+    if !msg.is_group && !is_owner && !bot.p2p_allow.iter().any(|u| u.matches(msg.sender_union_id.as_deref(), &msg.sender_open_id)) {
+        return vec![Decision::P2pDenied];
     }
     let jobs = |needs_onboard: bool, prs: &mut PrDedupe| -> Vec<Decision> {
         let job = |pr: Option<PrRef>| Job {
@@ -159,7 +161,7 @@ pub fn decide_all(
             })
             .collect()
     };
-    // 私聊只服务主人自测：不看群登记和触发范围，也不登记成群
+    // 私聊只服务主人和白名单里的人：不看群登记和触发范围，也不登记成群
     if !msg.is_group {
         return jobs(false, prs);
     }
@@ -388,15 +390,27 @@ mod tests {
     }
 
     #[test]
-    fn p2p_from_non_owner_is_ignored() {
+    fn p2p_from_non_owner_is_denied() {
         let b = bot(vec![], true);
         let m = p2p_msg("ou_u");
-        assert_eq!(
-            decide(&m, &b, Some("on_owner"), &mut Dedupe::new(8)),
-            Decision::Ignore("p2p-not-owner")
-        );
-        // 没有主人信息时私聊一律忽略
-        assert_eq!(decide(&m, &b, None, &mut Dedupe::new(8)), Decision::Ignore("p2p-not-owner"));
+        assert_eq!(decide(&m, &b, Some("on_owner"), &mut Dedupe::new(8)), Decision::P2pDenied);
+        // 没有主人信息时也一样拒绝
+        assert_eq!(decide(&m, &b, None, &mut Dedupe::new(8)), Decision::P2pDenied);
+    }
+
+    #[test]
+    fn whitelisted_p2p_runs() {
+        let mut b = bot(vec![], false);
+        b.p2p_allow.push(crate::store::config::P2pUser { union_id: "on_u".into(), open_id: "ou_u".into(), name: "U".into(), added_at: 0 });
+        match decide(&p2p_msg("ou_u"), &b, Some("on_owner"), &mut Dedupe::new(8)) {
+            Decision::Run(job) => assert!(!job.needs_onboard),
+            other => panic!("白名单私聊应该运行，实际 {other:?}"),
+        }
+        // 白名单不影响别人
+        assert_eq!(decide(&p2p_msg("ou_v"), &b, Some("on_owner"), &mut Dedupe::new(8)), Decision::P2pDenied);
+        // 白名单只管私聊：群里照旧按群登记判断
+        let m = msg("m2", "oc_new", "ou_u");
+        assert_eq!(decide(&m, &b, Some("on_owner"), &mut Dedupe::new(8)), Decision::ReplyOnly(copy::GROUP_NOT_ENABLED.to_string()));
     }
 
     #[test]

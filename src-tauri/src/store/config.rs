@@ -130,6 +130,37 @@ pub struct Bot {
     /// 排队 / 开始制作时在群里提示（默认关）：排队时告诉对方前面还有几个，轮到时说一声。出视频这类慢、并发低的机器人打开。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queue_notice: bool,
+    /// 私聊白名单：除了主人，这些人私聊机器人也照常运行（和主人私聊自测一样）。在配置页从「最近被拒的私聊」里添加。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub p2p_allow: Vec<P2pUser>,
+}
+
+/// 私聊白名单里的一个人。认人优先用 union_id（跨应用一致），没有时用 open_id。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct P2pUser {
+    #[serde(default)]
+    pub union_id: String,
+    #[serde(default)]
+    pub open_id: String,
+    /// 显示用的名字（取不到时为空）
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub added_at: i64,
+}
+
+impl P2pUser {
+    pub fn key(&self) -> &str {
+        if self.union_id.is_empty() { &self.open_id } else { &self.union_id }
+    }
+
+    /// 这条私聊消息的发送人是不是这个人。
+    pub fn matches(&self, union_id: Option<&str>, open_id: &str) -> bool {
+        match union_id.filter(|u| !u.is_empty()) {
+            Some(u) if !self.union_id.is_empty() => self.union_id == u,
+            _ => !self.open_id.is_empty() && self.open_id == open_id,
+        }
+    }
 }
 
 /// 新机器人的默认技能列表。
@@ -161,6 +192,7 @@ impl Bot {
             allow_override: Vec::new(),
             accept_bot_messages: false,
             queue_notice: false,
+            p2p_allow: Vec::new(),
         }
     }
 
@@ -904,6 +936,20 @@ mod tests {
         save(&cfg).unwrap();
         assert_eq!(load().unwrap().projects["demo"], p);
         assert!(Project::new("git@gitee.com:a/b.git", "release/*", "AGENTS.md", "x", vec![]).record.issue);
+    }
+
+    #[test]
+    fn p2p_allow_defaults_empty_and_matches_by_union_then_open_id() {
+        let b = Bot::new_default("b", "n", "cli");
+        assert!(b.p2p_allow.is_empty());
+        assert!(serde_json::to_value(&b).unwrap().get("p2p_allow").is_none(), "空名单不写进配置");
+        let u = P2pUser { union_id: "on_a".into(), open_id: "ou_a".into(), name: "A".into(), added_at: 0 };
+        assert!(u.matches(Some("on_a"), "ou_other"), "有 union_id 只认 union_id");
+        assert!(!u.matches(Some("on_b"), "ou_a"));
+        assert!(u.matches(None, "ou_a"), "消息没带 union_id 时认 open_id");
+        let only_open = P2pUser { union_id: String::new(), ..u.clone() };
+        assert!(only_open.matches(Some("on_x"), "ou_a"));
+        assert_eq!(only_open.key(), "ou_a");
     }
 
     #[test]

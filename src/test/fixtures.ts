@@ -96,6 +96,7 @@ export function baseHandlers(extra: Record<string, unknown> = {}): Record<string
     set_appearance: undefined,
     bot_stats: { today_runs: 0, today_replied: 0, success_rate: 0, avg_duration_ms: 0 },
     get_autostart: false,
+    get_p2p_access: { allow: [], requests: [] },
     ...extra,
   };
 }

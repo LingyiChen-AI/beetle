@@ -853,8 +853,54 @@ async fn owner_only_group_and_p2p_never_trigger_without_owner() {
     p.is_group = false;
     t.msg(p);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(t.log().is_empty(), "取不到主人时不触发：{:?}", t.log());
+    assert!(t.replies_to("om_1").is_empty(), "取不到主人时群里不触发：{:?}", t.log());
+    // 私聊认不出主人：按白名单外的人处理，只回提示不运行
+    assert_eq!(t.replies_to("om_2"), vec![copy::P2P_NOT_ALLOWED.to_string()]);
     assert!(h.run_for("om_1").is_none() && h.run_for("om_2").is_none());
+}
+
+fn p2p(mid: &str, sender: &str) -> IncomingMessage {
+    let mut m = msg(mid, "oc_p2pchat11112222", sender);
+    m.is_group = false;
+    m.mentions_bot = false;
+    m
+}
+
+#[tokio::test]
+async fn non_whitelisted_p2p_gets_hint_once_and_is_recorded() {
+    let h = harness(vec![bot("b1", vec![])]);
+    let t = start_connected(&h, "b1").await;
+    t.msg(p2p("om_1", "ou_stranger"));
+    until("回提示", || !t.replies_to("om_1").is_empty()).await;
+    assert_eq!(t.replies_to("om_1"), vec![copy::P2P_NOT_ALLOWED.to_string()]);
+    t.msg(p2p("om_2", "ou_stranger"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(t.replies_to("om_2").is_empty(), "10 分钟内不重复提示");
+    assert!(h.run_for("om_1").is_none() && h.run_for("om_2").is_none(), "不运行");
+    let v = crate::p2p_access::view_at(&crate::platform::paths::data_dir().join("p2p-requests.json"), "b1").unwrap();
+    assert_eq!(v.requests.len(), 1);
+    assert_eq!((v.requests[0].open_id.as_str(), v.requests[0].count), ("ou_stranger", 2));
+}
+
+#[tokio::test]
+async fn whitelist_added_while_running_takes_effect_immediately() {
+    let h = harness(vec![bot("b1", vec![])]);
+    let t = start_connected(&h, "b1").await;
+    config::update(|cfg| {
+        cfg.bots[0].p2p_allow.push(crate::store::config::P2pUser {
+            union_id: "on_friend".into(),
+            open_id: "ou_friend".into(),
+            name: "朋友".into(),
+            added_at: 0,
+        });
+        Ok(())
+    })
+    .unwrap();
+    t.msg(p2p("om_1", "ou_friend"));
+    until("白名单私聊开始运行", || h.run_for("om_1").is_some()).await;
+    until("运行结束有回复", || !t.replies_to("om_1").is_empty()).await;
+    assert_ne!(t.replies_to("om_1"), vec![copy::P2P_NOT_ALLOWED.to_string()]);
+    assert_eq!(h.run_for("om_1").unwrap().group_name, "私聊自测");
 }
 
 #[tokio::test]

@@ -479,6 +479,13 @@ const runtimeSettings: { proxy: string | null; code_cache_dir: string | null; lo
   pr_retention_days: 7,
 };
 const isToday = (ms: number) => ms >= today.getTime();
+const p2pAccess: { allow: { union_id: string; open_id: string; name: string; added_at: number }[]; requests: { union_id: string; open_id: string; name: string; text: string; at_ms: number; count: number }[] } = {
+  allow: [{ union_id: "on_demo_li", open_id: "ou_demo_li", name: "李四", added_at: Date.now() - 86_400_000 }],
+  requests: [
+    { union_id: "on_demo_wang", open_id: "ou_demo_wang", name: "王五", text: "怎么给客户创建一个客户画像分析的 agent", at_ms: Date.now() - 600_000, count: 2 },
+    { union_id: "on_demo_unknown123", open_id: "ou_demo_x", name: "", text: "你好，在吗", at_ms: Date.now() - 7_200_000, count: 1 },
+  ],
+};
 
 // ───────────── 数据统计示例：按固定种子生成近 60 天的运行，统计口径与后端 commands_stats.rs 一致 ─────────────
 interface MockStatRun {
@@ -958,6 +965,19 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
       if (b) b.start_with_client = a.on as boolean;
       return delay(undefined);
     }
+    case "get_p2p_access":
+      return delay(structuredClone(p2pAccess));
+    case "allow_p2p": {
+      const i = p2pAccess.requests.findIndex((r) => (r.union_id || r.open_id) === a.key);
+      if (i >= 0) {
+        const [r] = p2pAccess.requests.splice(i, 1);
+        p2pAccess.allow.push({ union_id: r.union_id, open_id: r.open_id, name: (a.name as string | null) || r.name, added_at: Date.now() });
+      }
+      return delay(structuredClone(p2pAccess));
+    }
+    case "revoke_p2p":
+      p2pAccess.allow = p2pAccess.allow.filter((u) => (u.union_id || u.open_id) !== a.key);
+      return delay(structuredClone(p2pAccess));
     case "save_bot": {
       const bot = a.bot as Bot;
       if (!bot.id) bot.id = `b${bots.length + 1}`;

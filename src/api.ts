@@ -83,7 +83,33 @@ export interface Bot {
   accept_bot_messages?: boolean;
   /** 排队 / 开始制作时在群里提示 */
   queue_notice?: boolean;
+  /** 私聊白名单（由配置页的私聊白名单卡片增删，保存表单时后端保留原值） */
+  p2p_allow?: P2pUser[];
 }
+
+/** 私聊白名单里的一个人；认人优先用 union_id。 */
+export interface P2pUser {
+  union_id: string;
+  open_id: string;
+  name: string;
+  added_at: number;
+}
+/** 不在白名单的人私聊被拒的记录（同一个人只留最新一条）。 */
+export interface P2pRequest {
+  union_id: string;
+  open_id: string;
+  name: string;
+  text: string;
+  at_ms: number;
+  count: number;
+}
+export interface P2pAccessView {
+  allow: P2pUser[];
+  requests: P2pRequest[];
+}
+export const getP2pAccess = (botId: string) => invoke<P2pAccessView>("get_p2p_access", { botId });
+export const allowP2p = (botId: string, key: string, name: string | null) => invoke<P2pAccessView>("allow_p2p", { botId, key, name });
+export const revokeP2p = (botId: string, key: string) => invoke<P2pAccessView>("revoke_p2p", { botId, key });
 
 export type BotState =
   | { kind: "stopped" | "connecting" | "running" }

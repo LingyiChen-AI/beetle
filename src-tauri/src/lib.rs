@@ -18,6 +18,7 @@ pub mod issue;
 pub mod meegle;
 pub mod migrate;
 pub mod onboard;
+pub mod p2p_access;
 pub mod platform;
 pub mod portable;
 pub mod pr_comment;
@@ -123,6 +124,9 @@ pub fn run() {
             commands_ext::list_engine_models,
             commands_ext::get_runtime_settings,
             commands_ext::set_runtime_settings,
+            p2p_access::get_p2p_access,
+            p2p_access::allow_p2p,
+            p2p_access::revoke_p2p,
             commands_ext::env_fix,
             commands_ext::list_templates,
             commands_ext::get_template,

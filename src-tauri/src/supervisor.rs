@@ -130,6 +130,10 @@ pub trait Transport: Send + Sync {
     /// 加「处理中」表情，返回 reaction_id；失败返回 None。
     fn add_working_reaction<'a>(&'a self, message_id: &'a str) -> BoxFuture<'a, Option<String>>;
     fn remove_working_reaction<'a>(&'a self, message_id: &'a str, reaction_id: &'a str) -> BoxFuture<'a, ()>;
+    /// 会话成员（open_id, 名字），私聊被拒时取对方名字用。默认不支持。
+    fn chat_members<'a>(&'a self, _chat_id: &'a str) -> BoxFuture<'a, Result<Vec<(String, String)>, String>> {
+        Box::pin(async { Err("传输层不支持读成员".to_string()) })
+    }
 }
 
 /// 按机器人配置建传输层（生产实现在这里读 App Secret）。
@@ -171,6 +175,10 @@ impl Transport for FeishuTransport {
 
     fn remove_working_reaction<'a>(&'a self, message_id: &'a str, reaction_id: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(self.0.remove_working_reaction(message_id, reaction_id))
+    }
+
+    fn chat_members<'a>(&'a self, chat_id: &'a str) -> BoxFuture<'a, Result<Vec<(String, String)>, String>> {
+        Box::pin(self.0.chat_members(chat_id))
     }
 }
 
@@ -782,7 +790,14 @@ impl Inner {
 
     /// 判断并入队（`on_message` 的后半段；引用 PR 链接的消息在读完被引用消息后从后台任务里调用）。
     fn dispatch(self: &Arc<Self>, shared: &Arc<BotShared>, queue: &Queue, bot: &Bot, msg: IncomingMessage) {
-        let bot = bot.clone();
+        let mut bot = bot.clone();
+        // 私聊白名单在配置页随时增删、立即生效：私聊消息按配置文件里最新的名单判断（机器人配置是启动时的快照）
+        if !msg.is_group
+            && let Ok(cfg) = config::load()
+            && let Some(latest) = cfg.bots.iter().find(|b| b.id == bot.id)
+        {
+            bot.p2p_allow = latest.p2p_allow.clone();
+        }
         let owner = lock(&self.owner).clone();
         let decisions = {
             let mut seen = lock(&shared.dedupe);
@@ -792,7 +807,7 @@ impl Inner {
         for decision in decisions {
             match decision {
                 Decision::Ignore(reason) => {
-                    if owner.is_none() && matches!(reason, "not-allowed" | "p2p-not-owner") {
+                    if owner.is_none() && reason == "not-allowed" {
                         log(format!(
                             "消息 {} 未触发：没有取到机器人主人的 union_id（lark-cli 未登录？），「仅机器人主人」的群和私聊不会触发",
                             msg.message_id
@@ -802,6 +817,7 @@ impl Inner {
                     }
                 }
                 Decision::ReplyOnly(text) => self.spawn_reply(shared, &msg.message_id, text),
+                Decision::P2pDenied => self.p2p_denied(shared, &bot, &msg),
                 Decision::RecentPr { url, run_id } => {
                     let running = lock(&shared.active).contains(&run_id);
                     log(format!("消息 {} 里的 PR {url} 正在审，不重复审查", msg.message_id));
@@ -813,6 +829,33 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// 不在白名单的人私聊：记进「最近被拒的私聊」（配置页可一键加白名单），10 分钟内第一次回一句提示，后台补上对方名字。
+    fn p2p_denied(&self, shared: &Arc<BotShared>, bot: &Bot, msg: &IncomingMessage) {
+        let req = crate::p2p_access::P2pRequest {
+            union_id: msg.sender_union_id.clone().unwrap_or_default(),
+            open_id: msg.sender_open_id.clone(),
+            name: String::new(),
+            text: msg.text.clone(),
+            at_ms: now_ms(),
+            count: 1,
+        };
+        let key = req.key().to_string();
+        log(format!("私聊消息 {} 未触发：发送人 {key} 不是主人，也不在私聊白名单里", msg.message_id));
+        let notify = crate::p2p_access::record_request(&bot.id, req);
+        if notify {
+            self.spawn_reply(shared, &msg.message_id, copy::P2P_NOT_ALLOWED.to_string());
+        }
+        let (t, bot_id, chat_id, open_id) = (shared.transport.clone(), bot.id.clone(), msg.chat_id.clone(), msg.sender_open_id.clone());
+        self.rt.spawn(async move {
+            // 私聊会话的成员就是对方（要 im:chat.members:read 权限，没有就只显示 ID 和说的话）
+            if let Ok(members) = t.chat_members(&chat_id).await
+                && let Some((_, name)) = members.into_iter().find(|(id, name)| id == &open_id && !name.is_empty())
+            {
+                tokio::task::spawn_blocking(move || crate::p2p_access::set_request_name(&bot_id, &key, &name));
+            }
+        });
     }
 
     /// 只回一句固定文案（不运行）。
