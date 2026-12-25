@@ -205,6 +205,8 @@ def sync_pr(project, number, sha=None):
                     note = f"指定的提交 {sha[:10]} 不在 PR 里（PR 可能已更新），按 PR 最新提交 {head[:10]} 检出"
         work = root / pr_dir_name(project, n)
         info = _checkout(repo_dir, work, target)
+        # 客户端按目录最后使用时间清理过期的 PR 检出目录：复审时刷新一下，免得刚审过的被当成很久没用
+        os.utime(work)
     return work, f"PR #{n}", info, note
 
 

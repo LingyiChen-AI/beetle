@@ -175,7 +175,24 @@ fn bot_stats_reads_from_the_store() {
 // ---------- phase23-issues 第 15 条：设置页的代理 / 代码缓存目录 / 日志保留天数 ----------
 
 fn rs(proxy: Option<&str>, dir: Option<&str>, days: u32) -> RuntimeSettings {
-    RuntimeSettings { proxy: proxy.map(String::from), code_cache_dir: dir.map(String::from), log_retention_days: days }
+    RuntimeSettings { proxy: proxy.map(String::from), code_cache_dir: dir.map(String::from), log_retention_days: days, pr_retention_days: 7 }
+}
+
+#[test]
+fn pr_retention_days_saved_validated_and_defaulted() {
+    let _home = test_home();
+    let v = runtime_settings_view(&config::load().unwrap());
+    assert_eq!((v.pr_retention_days, v.min_pr_retention_days, v.max_pr_retention_days), (7, 1, 365));
+    set_runtime_settings_impl(RuntimeSettings { pr_retention_days: 14, ..rs(None, None, 30) }).unwrap();
+    assert_eq!(config::load().unwrap().pr_retention_days(), 14);
+    for bad in [0, 366] {
+        let err = set_runtime_settings_impl(RuntimeSettings { pr_retention_days: bad, ..rs(None, None, 30) }).unwrap_err();
+        assert!(err.contains("PR 检出目录保留天数"), "{bad}: {err}");
+    }
+    assert_eq!(config::load().unwrap().pr_retention_days(), 14, "失败的保存不改配置");
+    // 旧版前端不传这个字段：按默认 7 天
+    let old: RuntimeSettings = serde_json::from_str(r#"{"proxy":null,"code_cache_dir":null,"log_retention_days":30}"#).unwrap();
+    assert_eq!(old.pr_retention_days, 7);
 }
 
 #[test]

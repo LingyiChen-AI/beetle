@@ -755,6 +755,9 @@ describe("设置页", () => {
         default_code_cache_dir: "C:/Users/a/AppData/Local/Beetle/code",
         min_retention_days: 1,
         max_retention_days: 3650,
+        pr_retention_days: 7,
+        min_pr_retention_days: 1,
+        max_pr_retention_days: 365,
       },
       set_runtime_settings: undefined,
     });
@@ -766,8 +769,33 @@ describe("设置页", () => {
     await userEvent.type(within(card).getByLabelText("代码缓存目录"), "D:/cache");
     await userEvent.clear(within(card).getByLabelText("日志保留天数"));
     await userEvent.type(within(card).getByLabelText("日志保留天数"), "7");
+    expect(within(card).getByLabelText("PR 检出目录保留天数")).toHaveValue(7);
+    await userEvent.clear(within(card).getByLabelText("PR 检出目录保留天数"));
+    await userEvent.type(within(card).getByLabelText("PR 检出目录保留天数"), "14");
     await userEvent.click(within(card).getByRole("button", { name: "保存运行设置" }));
-    expect(callsOf("set_runtime_settings")).toEqual([{ settings: { proxy: null, code_cache_dir: "D:/cache", log_retention_days: 7 } }]);
+    expect(callsOf("set_runtime_settings")).toEqual([
+      { settings: { proxy: null, code_cache_dir: "D:/cache", log_retention_days: 7, pr_retention_days: 14 } },
+    ]);
+  });
+
+  test("运行设置：PR 检出目录保留天数超出范围时不提交并提示", async () => {
+    setHandlers({
+      get_appearance: { mode: "dark", accent: "vermilion" },
+      get_autostart: false,
+      get_runtime_settings: {
+        proxy: null, code_cache_dir: null, log_retention_days: 30, default_code_cache_dir: "C:/x", min_retention_days: 1, max_retention_days: 3650,
+        pr_retention_days: 7, min_pr_retention_days: 1, max_pr_retention_days: 365,
+      },
+      set_runtime_settings: undefined,
+    });
+    renderSettings();
+    const card = await screen.findByTestId("runtime-settings");
+    await waitFor(() => expect(within(card).getByLabelText("PR 检出目录保留天数")).toHaveValue(7));
+    await userEvent.clear(within(card).getByLabelText("PR 检出目录保留天数"));
+    await userEvent.type(within(card).getByLabelText("PR 检出目录保留天数"), "400");
+    await userEvent.click(within(card).getByRole("button", { name: "保存运行设置" }));
+    expect(within(card).getByRole("alert")).toHaveTextContent("PR 检出目录保留天数要在 1～365 之间");
+    expect(callsOf("set_runtime_settings")).toEqual([]);
   });
 
   test("运行设置：保留天数超出范围时不提交并提示", async () => {

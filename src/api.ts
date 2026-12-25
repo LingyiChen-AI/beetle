@@ -682,16 +682,20 @@ export interface Appearance {
 export const getAppearance = () => invoke<Appearance>("get_appearance");
 export const setAppearance = (appearance: Appearance) => invoke<void>("set_appearance", { appearance });
 
-/** 设置页「运行」：代理、代码缓存目录、日志保留天数（空 = 默认）。 */
+/** 设置页「运行」：代理、代码缓存目录、日志保留天数、PR 检出目录保留天数（空 = 默认）。 */
 export interface RuntimeSettings {
   proxy: string | null;
   code_cache_dir: string | null;
   log_retention_days: number;
+  /** 代码审查检出的 PR 目录多少天没用就自动删 */
+  pr_retention_days: number;
 }
 export interface RuntimeSettingsView extends RuntimeSettings {
   default_code_cache_dir: string;
   min_retention_days: number;
   max_retention_days: number;
+  min_pr_retention_days: number;
+  max_pr_retention_days: number;
 }
 export const getRuntimeSettings = () => invoke<RuntimeSettingsView>("get_runtime_settings");
 export const setRuntimeSettings = (settings: RuntimeSettings) => invoke<void>("set_runtime_settings", { settings });

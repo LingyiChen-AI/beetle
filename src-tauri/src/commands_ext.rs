@@ -486,6 +486,13 @@ pub struct RuntimeSettings {
     #[serde(default)]
     pub code_cache_dir: Option<String>,
     pub log_retention_days: u32,
+    /// 旧版前端不传 = 默认天数
+    #[serde(default = "default_pr_retention_days")]
+    pub pr_retention_days: u32,
+}
+
+fn default_pr_retention_days() -> u32 {
+    config::DEFAULT_PR_RETENTION_DAYS
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -497,6 +504,9 @@ pub struct RuntimeSettingsView {
     pub default_code_cache_dir: String,
     pub min_retention_days: u32,
     pub max_retention_days: u32,
+    pub pr_retention_days: u32,
+    pub min_pr_retention_days: u32,
+    pub max_pr_retention_days: u32,
 }
 
 pub fn runtime_settings_view(cfg: &config::AppConfig) -> RuntimeSettingsView {
@@ -507,6 +517,9 @@ pub fn runtime_settings_view(cfg: &config::AppConfig) -> RuntimeSettingsView {
         default_code_cache_dir: crate::platform::paths::code_cache_dir().to_string_lossy().replace('\\', "/"),
         min_retention_days: config::LOG_RETENTION_RANGE.0,
         max_retention_days: config::LOG_RETENTION_RANGE.1,
+        pr_retention_days: cfg.pr_retention_days(),
+        min_pr_retention_days: config::PR_RETENTION_RANGE.0,
+        max_pr_retention_days: config::PR_RETENTION_RANGE.1,
     }
 }
 
@@ -542,10 +555,15 @@ pub fn set_runtime_settings_impl(s: RuntimeSettings) -> Result<(), String> {
     if !(min..=max).contains(&s.log_retention_days) {
         return Err(format!("日志保留天数要在 {min}～{max} 之间"));
     }
+    let (pmin, pmax) = config::PR_RETENTION_RANGE;
+    if !(pmin..=pmax).contains(&s.pr_retention_days) {
+        return Err(format!("PR 检出目录保留天数要在 {pmin}～{pmax} 之间"));
+    }
     config::update(|cfg| {
         cfg.proxy = proxy.clone();
         cfg.code_cache_dir = dir.clone().map(|d| d.replace('\\', "/"));
         cfg.log_retention_days = Some(s.log_retention_days);
+        cfg.pr_retention_days = Some(s.pr_retention_days);
         Ok(())
     })
     .map(|_| ())
@@ -556,7 +574,8 @@ pub async fn get_runtime_settings() -> Result<RuntimeSettingsView, String> {
     blocking(|| Ok(runtime_settings_view(&config::load()?))).await
 }
 
-/// 保存后立刻按新的保留天数清理一次（客户端每次启动也会按它清理）。代理、代码缓存目录从机器人下一次运行起生效。
+/// 保存后立刻按新的保留天数清理一次（客户端每次启动也会按它清理）；过期的 PR 检出目录在后台删（目录多时要几分钟）。
+/// 代理、代码缓存目录从机器人下一次运行起生效。
 #[tauri::command]
 pub async fn set_runtime_settings(state: tauri::State<'_, crate::commands::AppState>, settings: RuntimeSettings) -> Result<(), String> {
     let store = state.store.clone();
@@ -565,6 +584,7 @@ pub async fn set_runtime_settings(state: tauri::State<'_, crate::commands::AppSt
         set_runtime_settings_impl(settings)?;
         store.purge_older_than(days)?;
         runner::purge_raw_logs(days);
+        crate::code_cache::purge_in_background();
         Ok(())
     })
     .await

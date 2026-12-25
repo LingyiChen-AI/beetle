@@ -581,6 +581,8 @@ pub struct AppConfig {
     pub code_cache_dir: Option<String>,
     /// 运行记录与原始日志保留天数；None = 默认 30 天。客户端启动时按它清理。
     pub log_retention_days: Option<u32>,
+    /// 代码审查检出的 PR 目录（`<项目>@pr-<编号>`）多少天没用就删；None = 默认 7 天。
+    pub pr_retention_days: Option<u32>,
     /// 配置格式版本：启动时按它做一次性的配置升级（见 `rebrand::upgrade_config`）。旧配置没有这个字段 = 0。
     pub config_version: u32,
     /// 分身配置；没配置过 = None。旧配置没有这个字段。
@@ -590,6 +592,8 @@ pub struct AppConfig {
 pub const DEFAULT_LOG_RETENTION_DAYS: u32 = 30;
 /// 保留天数的上下限（设置页校验用同一组数）。
 pub const LOG_RETENTION_RANGE: (u32, u32) = (1, 3650);
+pub const DEFAULT_PR_RETENTION_DAYS: u32 = 7;
+pub const PR_RETENTION_RANGE: (u32, u32) = (1, 365);
 
 impl AppConfig {
     /// 实际使用的代码缓存目录：配置了就用配置的，否则 `<data>/code`。
@@ -607,6 +611,13 @@ impl AppConfig {
         self.log_retention_days
             .unwrap_or(DEFAULT_LOG_RETENTION_DAYS)
             .clamp(LOG_RETENTION_RANGE.0, LOG_RETENTION_RANGE.1)
+    }
+
+    /// 实际使用的 PR 检出目录保留天数（超出范围的旧值收敛到上下限）。
+    pub fn pr_retention_days(&self) -> u32 {
+        self.pr_retention_days
+            .unwrap_or(DEFAULT_PR_RETENTION_DAYS)
+            .clamp(PR_RETENTION_RANGE.0, PR_RETENTION_RANGE.1)
     }
 }
 
@@ -810,11 +821,14 @@ mod tests {
         assert_eq!(cfg.log_retention_days(), 7);
         cfg.log_retention_days = Some(0);
         assert_eq!(cfg.log_retention_days(), 1, "收敛到下限");
+        assert_eq!(cfg.pr_retention_days(), 7, "PR 检出目录默认保留 7 天");
+        cfg.pr_retention_days = Some(1000);
+        assert_eq!(cfg.pr_retention_days(), 365, "收敛到上限");
         // 旧配置没有这两个字段也能读
         std::fs::create_dir_all(paths::config_dir()).unwrap();
         std::fs::write(paths::config_dir().join("config.json"), r#"{"proxy": "http://p"}"#).unwrap();
         let old = load().unwrap();
-        assert_eq!((old.code_cache_dir, old.log_retention_days), (None, None));
+        assert_eq!((old.code_cache_dir, old.log_retention_days, old.pr_retention_days), (None, None, None));
     }
 
     #[test]

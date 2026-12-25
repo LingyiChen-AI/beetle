@@ -402,6 +402,8 @@ impl Supervisor {
             log(format!("清理旧运行记录失败：{e}"));
         }
         runner::purge_raw_logs(retention);
+        // 过期的 PR 检出目录：启动时清一次，之后每天清一次（后台线程，不拖慢启动）
+        crate::code_cache::start_daily_purge();
         // 内存里的主人身份是 union_id（跨应用一致）；open_id 只给脚本里的 lark-cli 比对用。
         let owner = cfg.and_then(|c| c.owner_union_id);
         Supervisor {

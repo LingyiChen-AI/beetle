@@ -4,6 +4,7 @@ pub mod botsend;
 pub mod avatar;
 pub mod bitable;
 pub mod catalog;
+pub mod code_cache;
 pub mod commands;
 pub mod commands_catalog_view;
 pub mod commands_ext;

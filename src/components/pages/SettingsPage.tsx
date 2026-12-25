@@ -19,13 +19,14 @@ import ImportConfig from "../ImportConfig";
 import { useUpdate } from "../UpdateBanner";
 import { NumberInput } from "../ui";
 
-/** 代理地址、代码缓存目录、日志保留天数。 */
+/** 代理地址、代码缓存目录、日志保留天数、PR 检出目录保留天数。 */
 function RuntimeSettingsCard() {
   const toast = useToast();
   const [view, setView] = useState<RuntimeSettingsView | null>(null);
   const [proxy, setProxy] = useState("");
   const [dir, setDir] = useState("");
   const [days, setDays] = useState("30");
+  const [prDays, setPrDays] = useState("7");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -37,6 +38,7 @@ function RuntimeSettingsCard() {
         setProxy(v.proxy ?? "");
         setDir(v.code_cache_dir ?? "");
         setDays(String(v.log_retention_days));
+        if (v.pr_retention_days) setPrDays(String(v.pr_retention_days));
       })
       .catch((e) => setLoadError(errText(e)));
   }, []);
@@ -48,10 +50,16 @@ function RuntimeSettingsCard() {
       setError(`日志保留天数要在 ${view?.min_retention_days ?? 1}～${view?.max_retention_days ?? 3650} 之间的整数`);
       return;
     }
+    const pr = Number(prDays);
+    const [prMin, prMax] = [view?.min_pr_retention_days ?? 1, view?.max_pr_retention_days ?? 365];
+    if (!Number.isInteger(pr) || pr < prMin || pr > prMax) {
+      setError(`PR 检出目录保留天数要在 ${prMin}～${prMax} 之间的整数`);
+      return;
+    }
     setSaving(true);
     try {
-      await setRuntimeSettings({ proxy: proxy.trim() || null, code_cache_dir: dir.trim() || null, log_retention_days: n });
-      toast("运行设置已保存：代理和代码缓存目录从机器人下一次运行起生效，超过保留天数的记录已清理");
+      await setRuntimeSettings({ proxy: proxy.trim() || null, code_cache_dir: dir.trim() || null, log_retention_days: n, pr_retention_days: pr });
+      toast("运行设置已保存：代理和代码缓存目录从机器人下一次运行起生效，超过保留天数的记录已清理，过期的 PR 检出目录在后台清理");
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -80,7 +88,7 @@ function RuntimeSettingsCard() {
           onChange={(e) => setDir(e.target.value)}
         />
       </SettingRow>
-      <SettingRow title="日志保留天数" desc="运行记录和原始日志保留多少天；保存时和每次启动客户端时清理更早的" last>
+      <SettingRow title="日志保留天数" desc="运行记录和原始日志保留多少天；保存时和每次启动客户端时清理更早的">
         <NumberInput
           width={120}
           min={view?.min_retention_days ?? 1}
@@ -89,6 +97,21 @@ function RuntimeSettingsCard() {
           invalid={!!error && error.startsWith("日志保留天数")}
           value={days}
           onChange={setDays}
+        />
+      </SettingRow>
+      <SettingRow
+        title="PR 检出目录保留天数"
+        desc="代码审查时每个 PR 会在代码缓存目录里检出一份；超过这么多天没再审的自动删除（启动时、每天、保存时各清一次），再审会重新检出"
+        last
+      >
+        <NumberInput
+          width={120}
+          min={view?.min_pr_retention_days ?? 1}
+          max={view?.max_pr_retention_days ?? 365}
+          ariaLabel="PR 检出目录保留天数"
+          invalid={!!error && error.startsWith("PR 检出目录")}
+          value={prDays}
+          onChange={setPrDays}
         />
       </SettingRow>
       {error && (

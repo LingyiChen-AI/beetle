@@ -472,10 +472,11 @@ let appearance: Appearance = (() => {
 })();
 
 const delay = <T>(v: T, ms = 60) => new Promise<T>((r) => setTimeout(() => r(v), ms));
-const runtimeSettings: { proxy: string | null; code_cache_dir: string | null; log_retention_days: number } = {
+const runtimeSettings: { proxy: string | null; code_cache_dir: string | null; log_retention_days: number; pr_retention_days: number } = {
   proxy: null,
   code_cache_dir: null,
   log_retention_days: 30,
+  pr_retention_days: 7,
 };
 const isToday = (ms: number) => ms >= today.getTime();
 
@@ -1265,6 +1266,8 @@ export async function mockInvoke(cmd: string, a: Record<string, unknown>): Promi
         default_code_cache_dir: "C:/Users/me/AppData/Local/Beetle/code",
         min_retention_days: 1,
         max_retention_days: 3650,
+        min_pr_retention_days: 1,
+        max_pr_retention_days: 365,
       });
     case "set_runtime_settings":
       Object.assign(runtimeSettings, a.settings as object);
