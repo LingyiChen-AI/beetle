@@ -81,6 +81,8 @@ export interface Bot {
   reply_card?: boolean;
   /** 接收其他机器人在群里发的消息（总开关）；哪些消息触发看各群的 bot_trigger_keywords。 */
   accept_bot_messages?: boolean;
+  /** 排队 / 开始制作时在群里提示 */
+  queue_notice?: boolean;
 }
 
 export type BotState =

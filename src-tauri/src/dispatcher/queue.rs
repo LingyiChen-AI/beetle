@@ -40,6 +40,8 @@ pub struct Queue {
 /// 提交后的句柄。`id` 用于取消；`finished()` 等任务跑完。
 pub struct JobHandle {
     pub id: String,
+    /// 提交时没能马上运行：前面还有几个任务（运行中 + 排在它前面的）；马上开始运行为 None。
+    pub ahead: Option<usize>,
     done: oneshot::Receiver<()>,
 }
 
@@ -130,7 +132,11 @@ impl Queue {
             });
         }
         pump(&self.inner);
-        JobHandle { id, done: rx }
+        let ahead = {
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.pending.iter().position(|p| p.id == id).map(|pos| st.running.len() + pos)
+        };
+        JobHandle { id, ahead, done: rx }
     }
 
     /// 取消：运行中的任务取消其令牌；排队中的直接移除。返回是否找到该任务。
@@ -184,6 +190,27 @@ mod tests {
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }
+    }
+
+    #[tokio::test]
+    async fn ahead_counts_running_and_pending() {
+        let gate = Arc::new(Semaphore::new(0));
+        let g = gate.clone();
+        let exec: Executor = Arc::new(move |_j: Job, _t| {
+            let g = g.clone();
+            Box::pin(async move {
+                g.acquire().await.unwrap().forget();
+            })
+        });
+        let q = Queue::new(1, exec);
+        let h1 = q.submit(job("oc_a", "m1"));
+        let h2 = q.submit(job("oc_a", "m2"));
+        let h3 = q.submit(job("oc_b", "m3"));
+        assert_eq!(h1.ahead, None, "马上开始运行");
+        assert_eq!(h2.ahead, Some(1));
+        assert_eq!(h3.ahead, Some(2));
+        gate.add_permits(3);
+        assert!(h1.finished().await && h2.finished().await && h3.finished().await);
     }
 
     #[tokio::test]

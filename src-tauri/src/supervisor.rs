@@ -117,6 +117,16 @@ pub trait Transport: Send + Sync {
     fn reply_file<'a>(&'a self, _message_id: &'a str, _file_name: &'a str, _bytes: &'a [u8]) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async { Err("传输层不支持文件消息".to_string()) })
     }
+    /// 上传 mp4 并用视频消息回复（可带封面），返回新消息的 message_id。默认不支持（调用方退回发文件）。
+    fn reply_video<'a>(
+        &'a self,
+        _message_id: &'a str,
+        _file_name: &'a str,
+        _bytes: &'a [u8],
+        _cover: Option<(&'a str, &'a [u8])>,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Err(VIDEO_UNSUPPORTED.to_string()) })
+    }
     /// 加「处理中」表情，返回 reaction_id；失败返回 None。
     fn add_working_reaction<'a>(&'a self, message_id: &'a str) -> BoxFuture<'a, Option<String>>;
     fn remove_working_reaction<'a>(&'a self, message_id: &'a str, reaction_id: &'a str) -> BoxFuture<'a, ()>;
@@ -143,6 +153,16 @@ impl Transport for FeishuTransport {
 
     fn reply_file<'a>(&'a self, message_id: &'a str, file_name: &'a str, bytes: &'a [u8]) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(self.0.reply_file(message_id, file_name, bytes))
+    }
+
+    fn reply_video<'a>(
+        &'a self,
+        message_id: &'a str,
+        file_name: &'a str,
+        bytes: &'a [u8],
+        cover: Option<(&'a str, &'a [u8])>,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(self.0.reply_video(message_id, file_name, bytes, cover))
     }
 
     fn add_working_reaction<'a>(&'a self, message_id: &'a str) -> BoxFuture<'a, Option<String>> {
@@ -266,8 +286,19 @@ struct BotShared {
     reactions: Mutex<HashMap<String, Reaction>>,
     /// 执行器已开始处理的运行 id（区分「排队中被取消」和「执行中异常」）。
     started: Mutex<HashSet<String>>,
+    /// 开了「排队 / 开始提示」的机器人：入队前先放一个接收端，提交后告诉执行器要不要说「开始制作」。
+    /// 先放后提交，执行器什么时候开始都拿得到结论，不会漏发；结论里带着排队提示的发送任务，开始提示等它发完再发。
+    notices: Mutex<HashMap<String, tokio::sync::oneshot::Receiver<Option<StartNotice>>>>,
     /// 最近一次读成功的配置，读配置失败时兜底。
     last_cfg: Mutex<AppConfig>,
+}
+
+/// 排过队的运行开始时要发的提示。
+struct StartNotice {
+    message_id: String,
+    text: String,
+    /// 排队提示的发送任务：先等它发完，保证群里「排队中」在「开始制作」前面。
+    queued_sent: tokio::task::JoinHandle<()>,
 }
 
 /// 表情状态：加表情的请求可能比任务结束还晚返回，所以要区分。
@@ -437,6 +468,7 @@ impl Supervisor {
             active: Mutex::new(HashSet::new()),
             reactions: Mutex::new(HashMap::new()),
             started: Mutex::new(HashSet::new()),
+            notices: Mutex::new(HashMap::new()),
             last_cfg: Mutex::new(cfg),
         });
         let weak = Arc::downgrade(inner);
@@ -579,11 +611,45 @@ async fn clear_reaction(shared: &BotShared, run_id: &str, mid: &str) {
     }
 }
 
+/// 传输层不支持视频消息时 `reply_video` 返回的错误：只有这种情况才改发文件消息（其余失败已在传输层兜底过）。
+pub const VIDEO_UNSUPPORTED: &str = "传输层不支持视频消息";
+
+/// 逐个发附件到触发消息下：mp4 先以视频消息发（群里可播放，带封面），失败退回文件消息；都失败的返回一条提示。
+async fn deliver_reply_files(t: &dyn Transport, message_id: &str, files: Vec<crate::workspace::ReplyFile>) -> Vec<String> {
+    let mut notes = Vec::new();
+    for f in files {
+        if f.name.to_ascii_lowercase().ends_with(".mp4") {
+            let cover = f.cover.as_ref().map(|(n, b)| (n.as_str(), b.as_slice()));
+            match t.reply_video(message_id, &f.name, &f.bytes, cover).await {
+                Ok(_) => continue,
+                Err(e) if e == VIDEO_UNSUPPORTED => {}
+                Err(e) => {
+                    notes.push(format!("附件「{}」发送失败（{e}）", f.name));
+                    continue;
+                }
+            }
+        }
+        if let Err(e) = t.reply_file(message_id, &f.name, &f.bytes).await {
+            notes.push(format!("附件「{}」发送失败（{e}）", f.name));
+        }
+    }
+    notes
+}
+
 fn executor(weak: Weak<Inner>, shared: Arc<BotShared>) -> Executor {
     Arc::new(move |job: Job, cancel: CancellationToken| {
         let (weak, shared) = (weak.clone(), shared.clone());
         Box::pin(async move {
             lock(&shared.started).insert(job.run_id.clone());
+            let pending = lock(&shared.notices).remove(&job.run_id);
+            if let Some(rx) = pending
+                && let Ok(Some(n)) = rx.await
+            {
+                let _ = n.queued_sent.await;
+                if let Err(e) = shared.transport.reply(&n.message_id, &n.text).await {
+                    log(format!("开始提示发送失败：{e}"));
+                }
+            }
             if let Some(inner) = weak.upgrade() {
                 inner.execute(&shared, job, cancel).await;
             }
@@ -785,6 +851,7 @@ impl Inner {
         let mid = job.msg.message_id.clone();
         let pr_key = job.pr.as_ref().map(PrRef::key);
         let queued_rec = rec.clone();
+        let mut notice_tx = None;
         let handle = {
             // 与 stop 同一把锁：stop 之后不再入队；入队的 id 在 stop 取 id 时一定已在队列里。
             let mut active = lock(&shared.active);
@@ -812,15 +879,34 @@ impl Inner {
             // 入队时就加「处理中」表情（spec §7：排队时先给原消息加表情）。
             lock(&shared.reactions).insert(run_id.clone(), Reaction::Pending);
             self.spawn_add_reaction(shared, &run_id, &mid);
+            if bot.queue_notice {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                lock(&shared.notices).insert(run_id.clone(), rx);
+                notice_tx = Some(tx);
+            }
             let _enter = self.rt.enter();
             queue.submit(job)
         };
+        // 排队提示：没能马上开始时告诉对方前面还有几个；轮到时由执行器说「开始制作」（马上开始的两句都不发）
+        if let Some(tx) = notice_tx {
+            let notice = handle.ahead.map(|n| {
+                let (t, text, m) = (shared.transport.clone(), copy::QUEUED.replace("{n}", &n.to_string()), mid.clone());
+                let queued_sent = self.rt.spawn(async move {
+                    if let Err(e) = t.reply(&m, &text).await {
+                        log(format!("排队提示发送失败：{e}"));
+                    }
+                });
+                StartNotice { message_id: mid.clone(), text: copy::STARTED.replace("{minutes}", &bot.timeout_minutes.to_string()), queued_sent }
+            });
+            let _ = tx.send(notice);
+        }
         // 不在 active 锁内通知 EventSink
         self.deps.events.run_updated(RunUpdatedEvent { run: queued_rec });
         let (weak, shared) = (Arc::downgrade(self), shared.clone());
         self.rt.spawn(async move {
             let finished = handle.finished().await;
             lock(&shared.active).remove(&run_id);
+            lock(&shared.notices).remove(&run_id);
             let started = lock(&shared.started).remove(&run_id);
             if !finished && let Some(inner) = weak.upgrade() {
                 let t = shared.transport.clone();
@@ -1158,11 +1244,9 @@ impl Inner {
     /// 扫描并发送本次运行产出的待发附件（Excel / CSV 等），发完清理目录。
     async fn send_reply_files(&self, t: &Arc<dyn Transport>, rec: &mut RunRecord, files_dir: &std::path::Path) {
         let (files, mut notes) = crate::workspace::take_reply_files(files_dir);
-        for f in files {
-            if let Err(e) = t.reply_file(&rec.trigger_message_id, &f.name, &f.bytes).await {
-                log(format!("运行 {} 发送附件 {} 失败：{e}", rec.id, f.name));
-                notes.push(format!("附件「{}」发送失败（{e}）", f.name));
-            }
+        for n in deliver_reply_files(&**t, &rec.trigger_message_id, files).await {
+            log(format!("运行 {} {n}", rec.id));
+            notes.push(n);
         }
         if !notes.is_empty() {
             let summary = notes.join("；");

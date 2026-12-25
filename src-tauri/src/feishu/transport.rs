@@ -103,17 +103,6 @@ struct ReactionData {
     reaction_id: String,
 }
 
-#[derive(Deserialize)]
-struct UploadFileResponse {
-    code: i64,
-    data: Option<UploadFileData>,
-}
-
-#[derive(Deserialize)]
-struct UploadFileData {
-    file_key: String,
-}
-
 /// 按扩展名映射到飞书 `im/v1/files` 接受的 `file_type`。
 pub(crate) fn feishu_file_type(file_name: &str) -> &'static str {
     let ext = std::path::Path::new(file_name)
@@ -153,6 +142,34 @@ pub(crate) fn build_multipart_file(boundary: &str, file_type: &str, file_name: &
     out.extend_from_slice(bytes);
     out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     out
+}
+
+/// 上传超时：60 秒起，每 10MB 再加 60 秒（向上取整）。大视频走慢网络也能传完。
+pub(crate) fn upload_timeout(len: usize) -> Duration {
+    const STEP: usize = 10 * 1024 * 1024;
+    Duration::from_secs(60 + 60 * len.div_ceil(STEP) as u64)
+}
+
+/// `im/v1/images` 的表单：`image_type=message` + 图片内容。
+pub(crate) fn build_multipart_image(boundary: &str, file_name: &str, bytes: &[u8]) -> Vec<u8> {
+    let safe_name = file_name.replace(['\r', '\n', '"'], "_");
+    let mut out = Vec::with_capacity(bytes.len() + 256);
+    out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    out.extend_from_slice(b"Content-Disposition: form-data; name=\"image_type\"\r\n\r\nmessage\r\n");
+    out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    out.extend_from_slice(format!("Content-Disposition: form-data; name=\"image\"; filename=\"{safe_name}\"\r\n").as_bytes());
+    out.extend_from_slice(b"Content-Type: application/octet-stream\r\n\r\n");
+    out.extend_from_slice(bytes);
+    out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    out
+}
+
+#[derive(Deserialize)]
+struct UploadResponse {
+    code: i64,
+    #[serde(default)]
+    msg: String,
+    data: Option<serde_json::Value>,
 }
 
 fn valid_message_id(id: &str) -> bool {
@@ -343,25 +360,38 @@ impl Client {
         if bytes.is_empty() {
             return Err("文件内容为空".into());
         }
-        let api = &self.api;
-        let url = format!("{api}/open-apis/im/v1/files");
         let boundary = format!("----BeetleBoundary{}", uuid::Uuid::new_v4().simple());
-        let file_type = feishu_file_type(file_name);
-        let payload = build_multipart_file(&boundary, file_type, file_name, bytes);
+        let payload = bytes::Bytes::from(build_multipart_file(&boundary, feishu_file_type(file_name), file_name, bytes));
+        self.post_upload("files", &boundary, payload, "上传飞书文件", "file_key").await
+    }
+
+    /// 上传图片（消息用）并返回 `image_key`（需 `im:resource`）。视频消息的封面用它。
+    pub async fn upload_image(&self, file_name: &str, bytes: &[u8]) -> Result<String, String> {
+        if bytes.is_empty() {
+            return Err("图片内容为空".into());
+        }
+        let boundary = format!("----BeetleBoundary{}", uuid::Uuid::new_v4().simple());
+        let payload = bytes::Bytes::from(build_multipart_image(&boundary, file_name, bytes));
+        self.post_upload("images", &boundary, payload, "上传飞书图片", "image_key").await
+    }
+
+    /// POST `im/v1/<kind>` 表单上传，取 `data.<key_field>`；令牌失效换新令牌重试一次。飞书拒绝时带上飞书的原因。
+    async fn post_upload(&self, kind: &str, boundary: &str, payload: bytes::Bytes, what: &str, key_field: &str) -> Result<String, String> {
+        let url = format!("{}/open-apis/im/v1/{kind}", self.api);
         let content_type = format!("multipart/form-data; boundary={boundary}");
-
+        let timeout = upload_timeout(payload.len());
+        let send = |token: String, body: bytes::Bytes| {
+            Ok::<_, String>(
+                self.http()?
+                    .post(&url)
+                    .timeout(timeout)
+                    .bearer_auth(token)
+                    .header(reqwest::header::CONTENT_TYPE, &content_type)
+                    .body(body),
+            )
+        };
         let token = self.tenant_token().await?;
-        let mut response: UploadFileResponse = request_json(
-            self.http()?
-                .post(&url)
-                .timeout(Duration::from_secs(60))
-                .bearer_auth(&token)
-                .header(reqwest::header::CONTENT_TYPE, &content_type)
-                .body(payload.clone()),
-            "上传飞书文件",
-        )
-        .await?;
-
+        let mut response: UploadResponse = request_json(send(token.clone(), payload.clone())?, what).await?;
         if matches!(response.code, 99991663 | 99991664 | 99991668) {
             let mut cache = self.token.lock().await;
             if cache.as_ref().is_some_and(|cached| cached.value == token) {
@@ -369,24 +399,40 @@ impl Client {
             }
             drop(cache);
             let fresh = self.tenant_token().await?;
-            response = request_json(
-                self.http()?
-                    .post(&url)
-                    .timeout(Duration::from_secs(60))
-                    .bearer_auth(fresh)
-                    .header(reqwest::header::CONTENT_TYPE, &content_type)
-                    .body(payload),
-                "上传飞书文件",
-            )
-            .await?;
+            response = request_json(send(fresh, payload)?, what).await?;
         }
-
-        check_code(response.code, "上传飞书文件")?;
+        if response.code != 0 && !response.msg.is_empty() {
+            return Err(format!("{what}失败：{}（{}）", response.msg, response.code));
+        }
+        check_code(response.code, what)?;
         response
             .data
-            .map(|d| d.file_key)
+            .and_then(|d| d.get(key_field).and_then(|v| v.as_str()).map(String::from))
             .filter(|k| !k.is_empty())
-            .ok_or_else(|| "飞书未返回 file_key".to_string())
+            .ok_or_else(|| format!("飞书未返回 {key_field}"))
+    }
+
+    /// 上传 mp4 并用视频消息回复（`msg_type: media`，群里可直接播放）；有封面一并上传。返回新消息的 message_id。
+    /// 只上传一次：视频消息发不出去时用同一个 file_key 改发文件消息；上传本身失败直接返回错误（重传结果也一样）。
+    pub async fn reply_video(&self, message_id: &str, file_name: &str, bytes: &[u8], cover: Option<(&str, &[u8])>) -> Result<Option<String>, String> {
+        if !valid_message_id(message_id) {
+            return Err("消息 ID 不合法".into());
+        }
+        let file_key = self.upload_file(file_name, bytes).await?;
+        let mut content = json!({ "file_key": file_key });
+        if let Some((name, img)) = cover {
+            match self.upload_image(name, img).await {
+                Ok(key) => content["image_key"] = json!(key),
+                Err(e) => eprintln!("视频封面上传失败（不带封面发送）：{e}"),
+            }
+        }
+        match self.reply_content(message_id, "media", content).await {
+            Ok(id) => Ok(id),
+            Err(e) => {
+                eprintln!("视频消息发送失败，改发文件消息：{e}");
+                self.reply_content(message_id, "file", json!({ "file_key": file_key })).await
+            }
+        }
     }
 
     /// 上传并用文件消息回复（`msg_type: file`），返回新消息的 message_id。
@@ -1568,6 +1614,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(m.text, "[消息]");
+    }
+
+    #[test]
+    fn upload_timeout_scales() {
+        assert_eq!(upload_timeout(0), Duration::from_secs(60));
+        assert_eq!(upload_timeout(10 * 1024 * 1024), Duration::from_secs(120));
+        assert_eq!(upload_timeout(25 * 1024 * 1024), Duration::from_secs(240));
+    }
+
+    #[test]
+    fn multipart_image_body_has_image_type() {
+        let body = build_multipart_image("B2", "cover.png", b"\x89PNG");
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("--B2\r\nContent-Disposition: form-data; name=\"image_type\"\r\n\r\nmessage\r\n"));
+        assert!(text.contains("name=\"image\"; filename=\"cover.png\""));
+        assert!(text.ends_with("\r\n--B2--\r\n"));
     }
 
     #[test]

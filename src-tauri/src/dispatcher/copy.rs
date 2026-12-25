@@ -8,6 +8,8 @@ pub const TIMEOUT: &str = "这次排查超过 {minutes} 分钟还没完成，已
 pub const FAILED: &str = "这次排查没有完成，机器人主人可以在客户端「运行日志」里查看原因。";
 /// 审 PR 没拿到约定格式的审查结果（中途结束、只给了中间状态等）。
 pub const REVIEW_FAILED: &str = "这次审查没有完成，机器人主人可以在客户端「运行日志」里查看原因，或者稍后重新发一次 PR 链接。";
+pub const QUEUED: &str = "前面还有 {n} 个任务，排队中，轮到时会告诉你。";
+pub const STARTED: &str = "开始制作，最长 {minutes} 分钟，做完会把结果发在这里。";
 pub const CANCELLED: &str = "这次排查已被机器人主人取消。";
 pub const GROUP_NOT_ENABLED: &str = "本群还没有接入，请联系机器人主人。";
 /// 只认 PR 链接的机器人被主人 @ 接入新群时，接在用法提示前面。

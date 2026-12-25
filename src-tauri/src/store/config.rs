@@ -127,6 +127,9 @@ pub struct Bot {
     /// 飞书应用需开通 `im:message.group_msg.include_bot:read`。旧配置没有这个字段。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accept_bot_messages: bool,
+    /// 排队 / 开始制作时在群里提示（默认关）：排队时告诉对方前面还有几个，轮到时说一声。出视频这类慢、并发低的机器人打开。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_notice: bool,
 }
 
 /// 新机器人的默认技能列表。
@@ -157,6 +160,7 @@ impl Bot {
             reply_card: false,
             allow_override: Vec::new(),
             accept_bot_messages: false,
+            queue_notice: false,
         }
     }
 
@@ -886,5 +890,16 @@ mod tests {
         save(&cfg).unwrap();
         assert_eq!(load().unwrap().projects["demo"], p);
         assert!(Project::new("git@gitee.com:a/b.git", "release/*", "AGENTS.md", "x", vec![]).record.issue);
+    }
+
+    #[test]
+    fn queue_notice_defaults_false_and_not_written() {
+        let b = Bot::new_default("b", "n", "cli_x");
+        assert!(!b.queue_notice);
+        let v = serde_json::to_value(&b).unwrap();
+        assert!(v.get("queue_notice").is_none());
+        let mut v2 = v.clone();
+        v2["queue_notice"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Bot>(v2).unwrap().queue_notice);
     }
 }

@@ -471,13 +471,15 @@ pub fn prepare(
 
 /// 单次运行最多自动回复的附件数。
 pub const MAX_REPLY_FILES: usize = 5;
-/// 单个附件大小上限（20 MB；飞书接口上限 30 MB，留余量）。
-pub const MAX_REPLY_FILE_BYTES: u64 = 20 * 1024 * 1024;
+/// 单个附件的安全上限（200 MB）：防止异常大文件整份读进内存拖垮客户端。飞书实际能收多大以接口返回为准。
+pub const MAX_REPLY_FILE_BYTES: u64 = 200 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyFile {
     pub name: String,
     pub bytes: Vec<u8>,
+    /// mp4 的封面（同名 .png / .jpg / .jpeg，名字和内容）；有封面的视频以视频消息发，封面本身不再单独发。
+    pub cover: Option<(String, Vec<u8>)>,
 }
 
 /// 本次运行的待发附件目录：与 `<run_id>.json` 同级，同群并发互不干扰。
@@ -494,8 +496,20 @@ pub fn reply_files_dir_for(bot_id: &str, group_slug: &str, run_id: &str) -> Path
         .join(format!("{run_id}.files"))
 }
 
-/// 取出本次运行写入的待发附件并清理目录；同时返回被跳过文件的提示（如超大小或超数量）。
+fn split_ext(name: &str) -> (&str, String) {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) => (stem, ext.to_ascii_lowercase()),
+        None => (name, String::new()),
+    }
+}
+
+/// 取出本次运行写入的待发附件并清理目录；同时返回被跳过文件的提示（如为空或超数量）。
+/// 超过 `MAX_REPLY_FILE_BYTES` 的跳过并提示（飞书拒收时由发送方报原因）；mp4 配上同名图片做封面（.png 优先，其次 .jpg / .jpeg）。
 pub fn take_reply_files(dir: &Path) -> (Vec<ReplyFile>, Vec<String>) {
+    take_reply_files_limited(dir, MAX_REPLY_FILE_BYTES)
+}
+
+fn take_reply_files_limited(dir: &Path, max: u64) -> (Vec<ReplyFile>, Vec<String>) {
     let mut files = Vec::new();
     let mut notes = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -506,6 +520,7 @@ pub fn take_reply_files(dir: &Path) -> (Vec<ReplyFile>, Vec<String>) {
         .map(|e| e.path())
         .collect();
     paths.sort();
+    let mut names: Vec<(String, PathBuf)> = Vec::new();
     for path in paths {
         let Some(name) = path.file_name().and_then(|s| s.to_str()).map(String::from) else {
             continue;
@@ -523,18 +538,47 @@ pub fn take_reply_files(dir: &Path) -> (Vec<ReplyFile>, Vec<String>) {
             notes.push(format!("附件「{name}」为空，已跳过"));
             continue;
         }
-        if meta.len() > MAX_REPLY_FILE_BYTES {
-            notes.push(format!("附件「{name}」超过 20 MB，已跳过"));
+        if meta.len() > max {
+            notes.push(format!("附件「{name}」超过 {} MB 的安全上限，已跳过", max / (1024 * 1024)));
+            continue;
+        }
+        names.push((name, path));
+    }
+    // 给每个 mp4 找封面，被选作封面的图片不再作为普通附件
+    let mut covers: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (i, (name, _)) in names.iter().enumerate() {
+        let (stem, ext) = split_ext(name);
+        if ext != "mp4" {
+            continue;
+        }
+        let pick = ["png", "jpg", "jpeg"].iter().find_map(|want| {
+            names.iter().position(|(n, _)| {
+                let (s, e) = split_ext(n);
+                s == stem && e == *want && !covers.values().any(|&c| names[c].0 == *n)
+            })
+        });
+        if let Some(c) = pick {
+            covers.insert(names[i].0.clone(), c);
+        }
+    }
+    let cover_names: std::collections::HashSet<&str> = covers.values().map(|&c| names[c].0.as_str()).collect();
+    for (name, path) in &names {
+        if cover_names.contains(name.as_str()) {
             continue;
         }
         if files.len() >= MAX_REPLY_FILES {
             notes.push(format!("单次最多发送 {MAX_REPLY_FILES} 个附件，「{name}」已跳过"));
             continue;
         }
-        match std::fs::read(&path) {
-            Ok(bytes) => files.push(ReplyFile { name, bytes }),
-            Err(e) => notes.push(format!("读取附件「{name}」失败：{e}")),
-        }
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                notes.push(format!("读取附件「{name}」失败：{e}"));
+                continue;
+            }
+        };
+        let cover = covers.get(name).and_then(|&c| std::fs::read(&names[c].1).ok().map(|b| (names[c].0.clone(), b)));
+        files.push(ReplyFile { name: name.clone(), bytes, cover });
     }
     cleanup_reply_files(dir);
     (files, notes)
@@ -1014,5 +1058,61 @@ mod tests {
         let (cfg, bot, mut group, interp, trig) = fixture();
         group.slug = "../x".into();
         assert!(prepare(&cfg, &bot, &group, &interp, &trig).is_err());
+    }
+
+    fn reply_dir(files: &[(&str, usize)]) -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("r.files");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, len) in files {
+            std::fs::write(dir.join(name), vec![b'x'; *len]).unwrap();
+        }
+        (tmp, dir)
+    }
+
+    #[test]
+    fn oversized_file_skipped_with_note() {
+        let (_t, dir) = reply_dir(&[("huge.mp4", 11), ("ok.srt", 3)]);
+        let (files, notes) = take_reply_files_limited(&dir, 10);
+        assert_eq!(files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["ok.srt"]);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("huge.mp4"), "{notes:?}");
+    }
+
+    #[test]
+    fn large_file_not_skipped() {
+        let (_t, dir) = reply_dir(&[("big.mp4", 25 * 1024 * 1024)]);
+        let (files, notes) = take_reply_files(&dir);
+        assert_eq!(files.len(), 1);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn mp4_takes_same_name_cover() {
+        let (_t, dir) = reply_dir(&[("a.mp4", 3), ("a.png", 2), ("a.srt", 1)]);
+        let (files, notes) = take_reply_files(&dir);
+        assert!(notes.is_empty());
+        let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["a.mp4", "a.srt"]);
+        assert_eq!(files[0].cover.as_ref().map(|c| c.0.as_str()), Some("a.png"));
+        assert!(files[1].cover.is_none());
+    }
+
+    #[test]
+    fn cover_without_video_is_plain_file() {
+        let (_t, dir) = reply_dir(&[("b.png", 2)]);
+        let (files, _) = take_reply_files(&dir);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "b.png");
+        assert!(files[0].cover.is_none());
+    }
+
+    #[test]
+    fn png_cover_preferred_over_jpg() {
+        let (_t, dir) = reply_dir(&[("c.MP4", 3), ("c.png", 2), ("c.jpg", 2)]);
+        let (files, _) = take_reply_files(&dir);
+        let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["c.MP4", "c.jpg"]);
+        assert_eq!(files[0].cover.as_ref().map(|c| c.0.as_str()), Some("c.png"));
     }
 }

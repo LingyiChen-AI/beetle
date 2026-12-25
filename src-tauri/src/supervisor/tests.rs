@@ -39,6 +39,14 @@ struct FakeTransport {
     files: Mutex<Vec<(String, String, Vec<u8>)>>,
     /// 为 true 时文件回复失败。
     fail_file: AtomicBool,
+    /// 发出的视频：(回复的消息 id, 文件名, 封面文件名)。
+    videos: Mutex<Vec<(String, String, Option<String>)>>,
+    /// 为 true 时视频回复失败。
+    fail_video: AtomicBool,
+    /// 为 true 时视频回复返回「不支持」（走文件消息兜底）。
+    video_unsupported: AtomicBool,
+    /// 回复这段文本前先等这么久（模拟慢网络，测提示的先后）。
+    slow_reply: Mutex<Option<(String, Duration)>>,
 }
 
 impl FakeTransport {
@@ -56,6 +64,10 @@ impl FakeTransport {
             fail_card: AtomicBool::new(false),
             files: Mutex::new(Vec::new()),
             fail_file: AtomicBool::new(false),
+            videos: Mutex::new(Vec::new()),
+            fail_video: AtomicBool::new(false),
+            video_unsupported: AtomicBool::new(false),
+            slow_reply: Mutex::new(None),
         })
     }
 
@@ -115,6 +127,10 @@ impl Transport for FakeTransport {
 
     fn reply<'a>(&'a self, message_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async move {
+            let delay = self.slow_reply.lock().unwrap().as_ref().filter(|(t, _)| t == text).map(|(_, d)| *d);
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
             let boom = self.panic_on_reply.lock().unwrap().as_deref() == Some(text);
             if boom {
                 panic!("测试注入：回复时异常");
@@ -158,6 +174,27 @@ impl Transport for FakeTransport {
             self.files.lock().unwrap().push((message_id.to_string(), file_name.to_string(), bytes.to_vec()));
             let n = self.replies.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(Some(format!("om_file_{n}")))
+        })
+    }
+
+    fn reply_video<'a>(
+        &'a self,
+        message_id: &'a str,
+        file_name: &'a str,
+        _bytes: &'a [u8],
+        cover: Option<(&'a str, &'a [u8])>,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            if self.video_unsupported.load(Ordering::SeqCst) {
+                return Err(VIDEO_UNSUPPORTED.to_string());
+            }
+            if self.fail_video.load(Ordering::SeqCst) {
+                self.log.lock().unwrap().push(format!("video-failed {message_id} {file_name}"));
+                return Err("文件过大".to_string());
+            }
+            self.log.lock().unwrap().push(format!("video {message_id} {file_name}"));
+            self.videos.lock().unwrap().push((message_id.to_string(), file_name.to_string(), cover.map(|c| c.0.to_string())));
+            Ok(Some("om_video".to_string()))
         })
     }
 
@@ -1287,4 +1324,146 @@ fn reply_files_take_filters_and_cleans_dir() {
     assert_eq!(notes.len(), 1);
     assert!(notes[0].contains("empty.csv"));
     assert!(!dir.exists(), "读取后应自动清理附件目录");
+}
+
+fn reply_file(name: &str, cover: Option<&str>) -> crate::workspace::ReplyFile {
+    crate::workspace::ReplyFile { name: name.into(), bytes: b"v".to_vec(), cover: cover.map(|c| (c.to_string(), b"img".to_vec())) }
+}
+
+#[tokio::test]
+async fn mp4_sent_as_video_with_cover() {
+    let t = FakeTransport::new();
+    let notes = deliver_reply_files(&*t, "om_1", vec![reply_file("a.mp4", Some("a.png")), reply_file("a.srt", None)]).await;
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(*t.videos.lock().unwrap(), [("om_1".to_string(), "a.mp4".to_string(), Some("a.png".to_string()))]);
+    let files: Vec<_> = t.files.lock().unwrap().iter().map(|f| f.1.clone()).collect();
+    assert_eq!(files, ["a.srt"]);
+}
+
+#[tokio::test]
+async fn video_failure_not_reuploaded_as_file() {
+    let t = FakeTransport::new();
+    t.fail_video.store(true, Ordering::SeqCst);
+    let notes = deliver_reply_files(&*t, "om_1", vec![reply_file("a.mp4", Some("a.png"))]).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(t.files.lock().unwrap().is_empty(), "视频发送失败（已含文件消息兜底）不再整份重传");
+}
+
+#[tokio::test]
+async fn unsupported_video_falls_back_to_file() {
+    let t = FakeTransport::new();
+    t.video_unsupported.store(true, Ordering::SeqCst);
+    let notes = deliver_reply_files(&*t, "om_1", vec![reply_file("a.mp4", Some("a.png"))]).await;
+    assert!(notes.is_empty(), "{notes:?}");
+    let files: Vec<_> = t.files.lock().unwrap().iter().map(|f| f.1.clone()).collect();
+    assert_eq!(files, ["a.mp4"], "封面不单独发");
+}
+
+#[tokio::test]
+async fn rejected_upload_reported_in_note() {
+    let t = FakeTransport::new();
+    t.fail_video.store(true, Ordering::SeqCst);
+    let notes = deliver_reply_files(&*t, "om_1", vec![reply_file("a.mp4", None)]).await;
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("附件「a.mp4」发送失败"), "{notes:?}");
+}
+
+fn queued_text(n: usize) -> String {
+    copy::QUEUED.replace("{n}", &n.to_string())
+}
+
+fn started_text(minutes: u32) -> String {
+    copy::STARTED.replace("{minutes}", &minutes.to_string())
+}
+
+#[tokio::test]
+async fn queue_notice_announces_queue_and_start() {
+    let mut b = bot("b1", vec![group("oc_g1", Trigger::All)]);
+    b.concurrency = 1;
+    b.queue_notice = true;
+    b.timeout_minutes = 120;
+    let h = harness_with(cfg_with(vec![b]), |dir| Some(fake_agent::make(dir, Mode::Sleep)), FakeLark::default());
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_g1", "ou_user"));
+    until("第一条在运行", || h.run_for("om_1").is_some_and(|r| r.status == RunStatus::Running)).await;
+    t.msg(msg("om_2", "oc_g1", "ou_user"));
+    until("第二条收到排队提示", || !t.replies_to("om_2").is_empty()).await;
+    assert_eq!(t.replies_to("om_2"), vec![queued_text(1)]);
+    assert!(t.replies_to("om_1").is_empty(), "马上开始的不提示");
+    assert!(h.sup.cancel_run(&h.run_for("om_1").unwrap().id));
+    until("第二条收到开始提示", || t.replies_to("om_2").len() >= 2).await;
+    assert_eq!(t.replies_to("om_2")[1], started_text(120));
+    assert!(h.sup.cancel_run(&h.run_for("om_2").unwrap().id));
+    until("第二条结束", || t.replies_to("om_2").len() >= 3).await;
+}
+
+#[tokio::test]
+async fn no_notice_when_runs_immediately() {
+    let mut b = bot("b1", vec![group("oc_g1", Trigger::All)]);
+    b.queue_notice = true;
+    let h = harness_with(cfg_with(vec![b]), |dir| Some(fake_agent::make(dir, Mode::Sleep)), FakeLark::default());
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_g1", "ou_user"));
+    until("在运行", || h.run_for("om_1").is_some_and(|r| r.status == RunStatus::Running)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(t.replies_to("om_1").is_empty(), "{:?}", t.replies_to("om_1"));
+    assert!(h.sup.cancel_run(&h.run_for("om_1").unwrap().id));
+    until("结束", || !t.replies_to("om_1").is_empty()).await;
+    assert_eq!(t.replies_to("om_1"), vec![copy::CANCELLED.to_string()]);
+}
+
+#[tokio::test]
+async fn no_notice_when_switch_off() {
+    let mut b = bot("b1", vec![group("oc_g1", Trigger::All)]);
+    b.concurrency = 1;
+    let h = harness_with(cfg_with(vec![b]), |dir| Some(fake_agent::make(dir, Mode::Sleep)), FakeLark::default());
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_g1", "ou_user"));
+    until("第一条在运行", || h.run_for("om_1").is_some_and(|r| r.status == RunStatus::Running)).await;
+    t.msg(msg("om_2", "oc_g1", "ou_user"));
+    until("第二条在排队", || h.run_for("om_2").is_some_and(|r| r.status == RunStatus::Queued)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(t.replies_to("om_2").is_empty());
+    assert!(h.sup.cancel_run(&h.run_for("om_2").unwrap().id));
+    assert!(h.sup.cancel_run(&h.run_for("om_1").unwrap().id));
+    until("都结束", || !t.replies_to("om_1").is_empty() && !t.replies_to("om_2").is_empty()).await;
+    assert_eq!(t.replies_to("om_2"), vec![copy::CANCELLED.to_string()]);
+}
+
+#[tokio::test]
+async fn cancelled_while_queued_never_announces_start() {
+    let mut b = bot("b1", vec![group("oc_g1", Trigger::All)]);
+    b.concurrency = 1;
+    b.queue_notice = true;
+    let h = harness_with(cfg_with(vec![b]), |dir| Some(fake_agent::make(dir, Mode::Sleep)), FakeLark::default());
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_g1", "ou_user"));
+    until("第一条在运行", || h.run_for("om_1").is_some_and(|r| r.status == RunStatus::Running)).await;
+    t.msg(msg("om_2", "oc_g1", "ou_user"));
+    until("排队提示", || !t.replies_to("om_2").is_empty()).await;
+    assert!(h.sup.cancel_run(&h.run_for("om_2").unwrap().id));
+    assert!(h.sup.cancel_run(&h.run_for("om_1").unwrap().id));
+    until("第一条结束", || !t.replies_to("om_1").is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.replies_to("om_2"), vec![queued_text(1), copy::CANCELLED.to_string()]);
+}
+
+#[tokio::test]
+async fn start_notice_never_before_queue_notice() {
+    let mut b = bot("b1", vec![group("oc_g1", Trigger::All)]);
+    b.concurrency = 1;
+    b.queue_notice = true;
+    b.timeout_minutes = 120;
+    let h = harness_with(cfg_with(vec![b]), |dir| Some(fake_agent::make(dir, Mode::Sleep)), FakeLark::default());
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_g1", "ou_user"));
+    until("第一条在运行", || h.run_for("om_1").is_some_and(|r| r.status == RunStatus::Running)).await;
+    *t.slow_reply.lock().unwrap() = Some((queued_text(1), Duration::from_millis(800)));
+    t.msg(msg("om_2", "oc_g1", "ou_user"));
+    until("第二条在排队", || h.run_for("om_2").is_some()).await;
+    assert!(h.sup.cancel_run(&h.run_for("om_1").unwrap().id));
+    until("两条提示都到", || t.replies_to("om_2").len() >= 2).await;
+    assert_eq!(t.replies_to("om_2")[..2], [queued_text(1), started_text(120)]);
+    assert!(h.sup.cancel_run(&h.run_for("om_2").unwrap().id));
+    until("第二条结束", || t.replies_to("om_2").len() >= 3).await;
 }

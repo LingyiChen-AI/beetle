@@ -119,6 +119,7 @@ export default function ConfigTab({
           trigger_mode: form.trigger_mode ?? "mention",
           reply_card: !!form.reply_card,
           accept_bot_messages: !!form.accept_bot_messages,
+          queue_notice: !!form.queue_notice,
           extra_deny,
         },
         secret.trim() || null,
@@ -314,6 +315,14 @@ export default function ConfigTab({
                 )}
               </div>
             )}
+          </div>
+          <div>
+            <Checkbox
+              checked={!!form.queue_notice}
+              onChange={(v) => set("queue_notice", v)}
+              label="排队 / 开始制作时在群里提示"
+              description="同一时间只能做几条的机器人（如出视频）打开：排队时告诉对方前面还有几个，轮到时说一声「开始制作」"
+            />
           </div>
           <div className="grid grid-cols-2" style={{ gap: 10 }}>
             <div>
