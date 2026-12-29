@@ -179,10 +179,12 @@ mod tests {
                 create_time_ms: 0,
                 mention_union_ids: vec![],
                 from_bot: false,
+                ..Default::default()
             },
             resume: None,
             needs_onboard: false,
             pr: None,
+            choice: None,
         }
     }
 

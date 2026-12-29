@@ -1,7 +1,8 @@
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as ProstMessage;
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
-use serde::{Deserialize, de::DeserializeOwned};
+use base64::Engine as _;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
@@ -31,7 +32,46 @@ pub struct Config {
     pub app_secret: String,
 }
 
+/// 消息里的一个图片 / 视频 / 文件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaRef {
+    /// 资源所在的消息（下载接口要用）。
+    pub message_id: String,
+    pub key: String,
+    pub kind: MediaKind,
+    /// 对方的文件名，只用来提示，不用来存盘。
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaKind {
+    Image,
+    Video,
+    File,
+}
+
+/// 经接口读到的一条历史消息（只取找素材要用的字段）。
 #[derive(Debug, Clone, PartialEq)]
+pub struct SentMessage {
+    pub message_id: String,
+    pub sender_open_id: String,
+    /// 是应用（机器人）发的。
+    pub from_app: bool,
+    pub create_time_ms: i64,
+    pub thread_id: Option<String>,
+    pub media: Vec<MediaRef>,
+}
+
+/// 用户点了卡片上的按钮。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardAction {
+    pub operator_open_id: String,
+    /// 按钮上带的值。
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct IncomingMessage {
     pub message_id: String,
     pub chat_id: String,
@@ -52,6 +92,12 @@ pub struct IncomingMessage {
     /// 发送者是其他机器人（`sender_type` 为 bot / app）。机器人没开「接收其他机器人的消息」时由分发层丢掉。
     /// 要收到这类消息，飞书应用还需开通 `im:message.group_msg.include_bot:read`。
     pub from_bot: bool,
+    /// 消息里的图片、视频、文件。
+    #[serde(default)]
+    pub media: Vec<MediaRef>,
+    /// 所在话题；不在话题里为 None。
+    #[serde(default)]
+    pub thread_id: Option<String>,
 }
 
 pub enum Status {
@@ -616,6 +662,80 @@ impl Client {
         Ok(out)
     }
 
+    async fn read_messages(&self, url: Url) -> Result<Vec<SentMessage>, String> {
+        let token = self.tenant_token().await?;
+        let resp: UploadResponse = request_json(self.http()?.get(url).bearer_auth(token), "读取消息").await?;
+        if resp.code != 0 {
+            return Err(format!("读取消息失败：{}（{}）", resp.msg, resp.code));
+        }
+        let items = resp.data.as_ref().and_then(|d| d.get("items")).and_then(|i| i.as_array()).cloned().unwrap_or_default();
+        Ok(items.iter().filter_map(sent_message).collect())
+    }
+
+    /// 读一条消息（需要 `im:message` 或 `im:message:readonly`）；已撤回返回 None。
+    pub async fn message(&self, message_id: &str) -> Result<Option<SentMessage>, String> {
+        if !valid_message_id(message_id) {
+            return Err("消息 ID 不合法".into());
+        }
+        let url = Url::parse(&format!("{}/open-apis/im/v1/messages/{message_id}", self.api)).map_err(|e| e.to_string())?;
+        // 合并转发会连里面的消息一起返回，只要本身那条
+        Ok(self.read_messages(url).await?.into_iter().find(|m| m.message_id == message_id))
+    }
+
+    /// 读群（或话题）里一段时间的消息，最近的 50 条（群里需要 `im:message.group_msg`）。
+    pub async fn recent_messages(&self, thread_id: Option<&str>, chat_id: &str, from_ms: i64, to_ms: i64) -> Result<Vec<SentMessage>, String> {
+        // 接口的时间单位是秒，两头各放宽 1 秒；话题不支持按时间过滤，由调用方再筛
+        let (start, end) = ((from_ms / 1000).to_string(), (to_ms / 1000 + 1).to_string());
+        let mut q = vec![("sort_type", "ByCreateTimeDesc"), ("page_size", "50")];
+        match thread_id {
+            Some(t) => q.extend([("container_id_type", "thread"), ("container_id", t)]),
+            None => q.extend([("container_id_type", "chat"), ("container_id", chat_id), ("start_time", &start), ("end_time", &end)]),
+        }
+        let url = Url::parse_with_params(&format!("{}/open-apis/im/v1/messages", self.api), &q).map_err(|e| e.to_string())?;
+        self.read_messages(url).await
+    }
+
+    /// 下载消息里的图片 / 视频 / 文件到 `dest`，边下边写、超过 `max` 就停，返回字节数。错误文字可以直接接在文件名后面给用户看。
+    pub async fn download(&self, m: &MediaRef, dest: &std::path::Path, max: u64) -> Result<u64, String> {
+        use tokio::io::AsyncWriteExt;
+        let too_big = || format!("超过 {} MB", max / 1024 / 1024);
+        if !valid_message_id(&m.message_id) {
+            return Err("所在的消息读不到".into());
+        }
+        let mut url = Url::parse(&format!("{}/open-apis/im/v1/messages/{}/resources", self.api, m.message_id)).map_err(|e| e.to_string())?;
+        url.path_segments_mut().map_err(|_| "下载地址不合法")?.push(&m.key);
+        url.query_pairs_mut().append_pair("type", if m.kind == MediaKind::Image { "image" } else { "file" });
+        let token = self.tenant_token().await?;
+        let mut resp = self
+            .http()?
+            .get(url)
+            .timeout(upload_timeout(max as usize))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| "下载失败（网络问题）".to_string())?;
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            // 234037：飞书自己的上限，超过 100MB 的资源不让下载
+            return Err(if body.contains("234037") { too_big() } else { format!("下载失败{}", feishu_error_detail(&body).unwrap_or_default()) });
+        }
+        if resp.content_length().is_some_and(|n| n > max) {
+            return Err(too_big());
+        }
+        let io = |e: std::io::Error| format!("保存失败（{e}）");
+        let mut file = tokio::fs::File::create(dest).await.map_err(io)?;
+        let mut n = 0u64;
+        while let Some(chunk) = resp.chunk().await.map_err(|_| "下载中断".to_string())? {
+            n += chunk.len() as u64;
+            if n > max {
+                return Err(too_big());
+            }
+            file.write_all(&chunk).await.map_err(io)?;
+        }
+        file.flush().await.map_err(io)?;
+        if n == 0 { Err("是空文件".into()) } else { Ok(n) }
+    }
+
     async fn send_content(
         &self,
         url: &str,
@@ -651,6 +771,7 @@ impl Client {
         &self,
         mut stop: watch::Receiver<bool>,
         on_message: impl Fn(IncomingMessage) -> bool,
+        on_card: impl Fn(CardAction) -> Option<serde_json::Value>,
         on_status: impl Fn(Status),
     ) {
         let reconnect = async {
@@ -671,6 +792,7 @@ impl Client {
                             &bot_open_id,
                             &self.config.app_id,
                             &on_message,
+                            &on_card,
                         )
                         .await;
                         // 连接稳定存活够久才算恢复；接受后立即断开的不清零。
@@ -838,13 +960,15 @@ impl Frame {
         frame
     }
 
-    fn acknowledge(&mut self, code: u16, started: Instant) {
+    /// `reply` 是要交给飞书的应答内容（卡片点击用），按官方 SDK 的做法把 JSON 做 base64 放进 `data`。
+    fn acknowledge(&mut self, code: u16, started: Instant, reply: Option<serde_json::Value>) {
+        let data = reply.map(|v| base64::engine::general_purpose::STANDARD.encode(v.to_string()));
         self.headers.push(FrameHeader {
             key: "biz_rt".into(),
             value: started.elapsed().as_millis().to_string(),
         });
         self.payload = Some(
-            json!({ "code": code, "headers": null, "data": null })
+            json!({ "code": code, "headers": null, "data": data })
                 .to_string()
                 .into_bytes(),
         );
@@ -865,6 +989,7 @@ async fn listen(
     bot: &str,
     app_id: &str,
     on_message: &impl Fn(IncomingMessage) -> bool,
+    on_card: &impl Fn(CardAction) -> Option<serde_json::Value>,
 ) -> Result<Infallible, &'static str> {
     let mut interval = ping_interval(config.ping_interval.unwrap_or(120));
     let mut ping_at = Instant::now();
@@ -894,13 +1019,19 @@ async fn listen(
                                     ping_at = Instant::now() + interval;
                                 }
                             }
-                            (1, Some("event")) => {
+                            // 卡片点击：应答里直接带提示和新卡片，飞书要求 3 秒内返回，回调里不能等网络
+                            (1, Some("event" | "card")) => {
                                 let Some(payload) = fragments.take_payload(&mut frame) else { continue };
+                                if let Some(action) = parse_card_action(&payload, app_id) {
+                                    frame.acknowledge(200, last_received, on_card(action));
+                                    send(socket, Message::Binary(frame.encode_to_vec().into())).await?;
+                                    continue;
+                                }
                                 // Only acknowledge successful admission. The callback must
                                 // enqueue immediately so it never holds the socket open.
                                 let admitted = parse_event(&payload, bot, app_id)
                                     .is_ok_and(|event| event.is_none_or(on_message));
-                                frame.acknowledge(if admitted { 200 } else { 500 }, last_received);
+                                frame.acknowledge(if admitted { 200 } else { 500 }, last_received, None);
                                 send(socket, Message::Binary(frame.encode_to_vec().into())).await?;
                             }
                             _ => {}
@@ -1026,6 +1157,8 @@ struct EventMessage {
     parent_id: Option<String>,
     #[serde(default)]
     root_id: Option<String>,
+    #[serde(default)]
+    thread_id: Option<String>,
     /// 飞书以毫秒时间戳字符串给出。
     #[serde(default)]
     create_time: Option<String>,
@@ -1098,6 +1231,7 @@ fn parse_event(
         .filter(|id| !id.is_empty())
         .collect();
     let text = message_text(&message.message_type, &message.content, &bot_mention_keys, &names);
+    let media = message_media(&message.message_id, &message.message_type, &message.content);
     let non_empty = |id: Option<String>| id.filter(|id| !id.is_empty());
     Ok(Some(IncomingMessage {
         message_id: message.message_id,
@@ -1116,7 +1250,66 @@ fn parse_event(
             .unwrap_or(0),
         mention_union_ids,
         from_bot,
+        media,
+        thread_id: non_empty(message.thread_id),
     }))
+}
+
+/// 卡片按钮点击事件（`card.action.trigger`）；不是这种事件返回 None。
+fn parse_card_action(payload: &[u8], app_id: &str) -> Option<CardAction> {
+    let e: EventEnvelope = serde_json::from_slice(payload).ok()?;
+    if e.header.event_type != "card.action.trigger" || e.header.app_id != app_id {
+        return None;
+    }
+    let operator = e.event.pointer("/operator/open_id").and_then(|v| v.as_str()).unwrap_or_default();
+    Some(CardAction { operator_open_id: operator.into(), value: e.event.pointer("/action/value").cloned().unwrap_or_default() })
+}
+
+/// 消息里的图片、视频、文件。富文本里的按出现顺序；其他类型（合并转发、卡片等）没有。
+fn message_media(message_id: &str, message_type: &str, content: &str) -> Vec<MediaRef> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(content) else { return Vec::new() };
+    let one = |v: &serde_json::Value, field: &str, kind: MediaKind| {
+        let key = v.get(field)?.as_str().filter(|k| !k.is_empty())?.to_string();
+        let name = v.get("file_name").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map(String::from);
+        Some(MediaRef { message_id: message_id.into(), key, kind, name })
+    };
+    match message_type {
+        "image" => one(&v, "image_key", MediaKind::Image).into_iter().collect(),
+        "media" => one(&v, "file_key", MediaKind::Video).into_iter().collect(),
+        "file" => one(&v, "file_key", MediaKind::File).into_iter().collect(),
+        "post" => {
+            // 和 post_text 一样：可能按语言包了一层
+            let body = if v.get("content").is_some() { Some(&v) } else { v.as_object().and_then(|l| l.values().find(|x| x.get("content").is_some())) };
+            let rows = body.and_then(|b| b.get("content")).and_then(|c| c.as_array());
+            rows.into_iter()
+                .flatten()
+                .flat_map(|row| row.as_array().into_iter().flatten())
+                .filter_map(|e| match e.get("tag").and_then(|t| t.as_str()) {
+                    Some("img") => one(e, "image_key", MediaKind::Image),
+                    Some("media") => one(e, "file_key", MediaKind::Video),
+                    _ => None,
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// 消息接口（`GET im/v1/messages`）返回的一条；已撤回的返回 None。
+fn sent_message(v: &serde_json::Value) -> Option<SentMessage> {
+    let s = |p: &str| v.pointer(p).and_then(|x| x.as_str()).filter(|x| !x.is_empty());
+    if v.get("deleted").and_then(|d| d.as_bool()) == Some(true) {
+        return None;
+    }
+    let id = s("/message_id")?;
+    Some(SentMessage {
+        message_id: id.into(),
+        sender_open_id: s("/sender/id").unwrap_or_default().into(),
+        from_app: s("/sender/sender_type") == Some("app"),
+        create_time_ms: s("/create_time").and_then(|t| t.parse().ok()).unwrap_or(0),
+        thread_id: s("/thread_id").map(String::from),
+        media: message_media(id, s("/msg_type").unwrap_or_default(), s("/body/content").unwrap_or_default()),
+    })
 }
 
 /// 只有 text / post 抽取正文；其余类型给占位文本，让上层仍能识别「有人 @ 了机器人」。
@@ -1332,7 +1525,7 @@ mod tests {
             fragments.take_payload(&mut last).as_deref(),
             Some(b"hello world".as_slice())
         );
-        last.acknowledge(200, Instant::now());
+        last.acknowledge(200, Instant::now(), None);
         assert_eq!(last.header("message_id"), Some("event-id"));
         assert_eq!(
             (last.seq_id, last.log_id, last.service, last.method),
@@ -1456,6 +1649,48 @@ mod tests {
         assert_eq!(m.mention_union_ids, vec!["on_a".to_string(), "on_b".to_string()]);
     }
 
+    #[test]
+    fn collects_media_from_every_message_kind() {
+        let keys = |ty: &str, c: serde_json::Value| message_media("om_1", ty, &c.to_string()).into_iter().map(|m| (m.key, m.kind, m.name)).collect::<Vec<_>>();
+        assert_eq!(keys("image", json!({"image_key": "img_1"})), vec![("img_1".into(), MediaKind::Image, None)]);
+        assert_eq!(keys("media", json!({"file_key": "f1", "image_key": "cover", "file_name": "录屏.mp4"})), vec![("f1".into(), MediaKind::Video, Some("录屏.mp4".into()))], "封面不算素材");
+        assert_eq!(keys("file", json!({"file_key": "f2", "file_name": "a.zip"})), vec![("f2".into(), MediaKind::File, Some("a.zip".into()))]);
+        let rows = json!([[{"tag": "at", "user_id": "@_user_1"}, {"tag": "text", "text": "做视频"}], [{"tag": "img", "image_key": "i1"}], [{"tag": "media", "file_key": "v1", "image_key": "c"}, {"tag": "img", "image_key": "i2"}]]);
+        for c in [json!({"title": "", "content": rows}), json!({"zh_cn": {"content": rows}})] {
+            assert_eq!(keys("post", c).into_iter().map(|k| k.0).collect::<Vec<_>>(), vec!["i1", "v1", "i2"]);
+        }
+        assert!(message_media("om_1", "text", r#"{"text":"hi"}"#).is_empty());
+        assert!(message_media("om_1", "image", "坏的").is_empty());
+    }
+
+    #[test]
+    fn parses_card_click_and_ack_carries_reply() {
+        let p = json!({
+            "schema": "2.0",
+            "header": { "app_id": "cli_test", "tenant_key": "t", "event_type": "card.action.trigger" },
+            "event": { "operator": { "open_id": "ou_a", "union_id": "on_a" }, "token": "c-x", "action": { "tag": "interactive_container", "value": { "choice": "c1", "option": "dark" } }, "context": { "open_message_id": "om_1", "open_chat_id": "oc_1" } }
+        });
+        let raw = serde_json::to_vec(&p).unwrap();
+        let a = parse_card_action(&raw, "cli_test").unwrap();
+        assert_eq!((a.operator_open_id.as_str(), a.value["option"].as_str()), ("ou_a", Some("dark")));
+        assert!(parse_card_action(&raw, "cli_other").is_none());
+        assert!(parse_event(&raw, "ou_bot", "cli_test").unwrap().is_none(), "不会当成消息");
+        let mut f = Frame::default();
+        f.acknowledge(200, Instant::now(), Some(json!({ "toast": { "content": "好" } })));
+        let ack: serde_json::Value = serde_json::from_slice(f.payload.as_deref().unwrap()).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.decode(ack["data"].as_str().unwrap()).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&data).unwrap()["toast"]["content"], "好");
+    }
+
+    #[test]
+    fn reads_history_message_and_skips_deleted() {
+        let mut v = json!({ "message_id": "om_1", "msg_type": "image", "create_time": "1763548800123", "deleted": false, "thread_id": "omt_1", "sender": { "id": "ou_a", "id_type": "open_id", "sender_type": "user" }, "body": { "content": "{\"image_key\":\"i1\"}" } });
+        let m = sent_message(&v).unwrap();
+        assert_eq!((m.sender_open_id.as_str(), m.create_time_ms, m.thread_id.as_deref(), m.media.len(), m.from_app), ("ou_a", 1763548800123, Some("omt_1"), 1, false));
+        v["deleted"] = json!(true);
+        assert!(sent_message(&v).is_none());
+    }
+
     fn fixture(raw: &str) -> Option<IncomingMessage> {
         parse_event(raw.as_bytes(), "ou_bot", "cli_test").unwrap()
     }
@@ -1520,6 +1755,35 @@ mod tests {
     #[test]
     fn bot_sender_is_ignored() {
         assert!(fixture(include_str!("../../tests/fixtures/feishu/bot_sender.json")).is_none());
+    }
+
+    #[tokio::test]
+    async fn downloads_media_and_stops_when_too_big() {
+        let (base, seen) = mock_feishu("0123456789").await;
+        let client = Client::with_base_url(Config { app_id: "cli_test".into(), app_secret: "secret".into() }, &base);
+        let d = tempfile::tempdir().unwrap();
+        let mut m = MediaRef { message_id: "om_1".into(), key: "img_v3/x".into(), kind: MediaKind::Image, name: None };
+        assert_eq!(client.download(&m, &d.path().join("a"), 10).await, Ok(10));
+        assert_eq!(std::fs::read(d.path().join("a")).unwrap(), b"0123456789");
+        assert!(client.download(&m, &d.path().join("b"), 9).await.unwrap_err().starts_with("超过"));
+        m.kind = MediaKind::Video;
+        client.download(&m, &d.path().join("c"), 10).await.unwrap();
+        let reqs: Vec<String> = seen.lock().unwrap().iter().map(|r| r.lines().next().unwrap().to_string()).collect();
+        assert!(reqs.iter().any(|r| r.contains("/messages/om_1/resources/img_v3%2Fx?type=image")), "{reqs:?}");
+        assert!(reqs.iter().any(|r| r.contains("type=file")), "视频按 file 下载");
+    }
+
+    #[tokio::test]
+    async fn reads_message_and_recent_messages() {
+        let (base, seen) = mock_feishu(r#"{"code":0,"data":{"items":[{"message_id":"om_1","msg_type":"image","create_time":"5000","sender":{"id":"ou_a","sender_type":"user"},"body":{"content":"{\"image_key\":\"i1\"}"}}]}}"#).await;
+        let client = Client::with_base_url(Config { app_id: "cli_test".into(), app_secret: "secret".into() }, &base);
+        assert_eq!(client.message("om_1").await.unwrap().unwrap().media[0].key, "i1");
+        assert!(client.message("om_2").await.unwrap().is_none());
+        assert_eq!(client.recent_messages(None, "oc_1", 1_000, 5_999).await.unwrap().len(), 1);
+        client.recent_messages(Some("omt_1"), "oc_1", 1_000, 5_999).await.unwrap();
+        let reqs = seen.lock().unwrap().join("\n");
+        assert!(reqs.contains("container_id_type=chat&container_id=oc_1&start_time=1&end_time=6"), "{reqs}");
+        assert!(reqs.contains("container_id_type=thread&container_id=omt_1"));
     }
 
     /// 起一个本地 HTTP 服务：令牌接口和回复接口各回一个固定 JSON，并记录收到的请求行。

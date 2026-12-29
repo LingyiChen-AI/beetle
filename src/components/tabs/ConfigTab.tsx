@@ -121,6 +121,7 @@ export default function ConfigTab({
           reply_card: !!form.reply_card,
           accept_bot_messages: !!form.accept_bot_messages,
           queue_notice: !!form.queue_notice,
+          accept_media: !!form.accept_media,
           extra_deny,
         },
         secret.trim() || null,
@@ -324,6 +325,39 @@ export default function ConfigTab({
               label="排队 / 开始制作时在群里提示"
               description="同一时间只能做几条的机器人（如出视频）打开：排队时告诉对方前面还有几个，轮到时说一声「开始制作」"
             />
+          </div>
+          <div>
+            <Checkbox
+              checked={!!form.accept_media}
+              onChange={(v) => set("accept_media", v)}
+              label="接收图片和视频"
+              description="打开后，@ 机器人时附带的图片、视频会下载到本机给它当素材：插在同一条消息里、回复那条图片再 @，或 10 分钟内先发图再 @ 都行；单个不超过 100 MB，一次最多 20 个"
+            />
+            {form.accept_media && (
+              <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 5 }}>
+                需要飞书应用开通「获取与发送单聊、群组消息」或「读取消息」（im:message:readonly）；「先发图、再 @」这种还要开通「获取群组中所有消息」（im:message.group_msg）。开通后都要发布版本
+                {form.app_id && (
+                  <>
+                    {" · "}
+                    <button
+                      type="button"
+                      className="lnk"
+                      onClick={() => void openUrl(`https://open.feishu.cn/app/${form.app_id}/auth?q=im:message:readonly&op_from=openapi&token_type=tenant`)}
+                    >
+                      开通读消息
+                    </button>
+                    {" · "}
+                    <button
+                      type="button"
+                      className="lnk"
+                      onClick={() => void openUrl(`https://open.feishu.cn/app/${form.app_id}/auth?q=im:message.group_msg&op_from=openapi&token_type=tenant`)}
+                    >
+                      开通读群里所有消息
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
           <div className="grid grid-cols-2" style={{ gap: 10 }}>
             <div>

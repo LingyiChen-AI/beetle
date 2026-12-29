@@ -83,6 +83,8 @@ export interface Bot {
   accept_bot_messages?: boolean;
   /** 排队 / 开始制作时在群里提示 */
   queue_notice?: boolean;
+  /** 接收 @ 时附带的图片和视频，下载给 Agent 当素材 */
+  accept_media?: boolean;
   /** 私聊白名单（由配置页的私聊白名单卡片增删，保存表单时后端保留原值） */
   p2p_allow?: P2pUser[];
 }

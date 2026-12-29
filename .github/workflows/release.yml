@@ -43,6 +43,18 @@ jobs:
             echo "tauri.conf.json 的版本 v$v 与标签 ${GITHUB_REF_NAME} 不一致"; exit 1
           fi
 
+      # 发布说明写在 release-notes/<标签>.md，GitHub 页面和客户端的更新弹窗都用它；没写就不发版
+      - name: 读取发布说明
+        id: notes
+        shell: bash
+        run: |
+          {
+            echo "body<<BEETLE_NOTES_EOF"
+            cat "release-notes/${GITHUB_REF_NAME}.md"
+            echo
+            echo "BEETLE_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -68,13 +80,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Beetle ${{ github.ref_name }}
-          releaseBody: |
-            下载对应系统的安装包：
-            - Windows：`Beetle_<版本>_x64-setup.exe`
-            - Mac（Apple 芯片 M1/M2/M3/M4）：`Beetle_<版本>_aarch64.dmg`
-            - Mac（Intel 芯片）：`Beetle_<版本>_x64.dmg`
-
-            已安装的客户端会自动提示更新。
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

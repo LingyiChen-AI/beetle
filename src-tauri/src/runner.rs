@@ -203,7 +203,9 @@ pub async fn run_once(
     if deps.store.insert_run(&rec).is_err() {
         let _ = deps.store.update_run(&rec);
     }
-    let mut steps = Steps { run_id: rec.id.clone(), seq: 0, store: &deps.store, on_step };
+    // 同一个 id 重跑（续会话失败后新开一次）时步骤接着往后编号
+    let seq = deps.store.get_run(&rec.id).ok().flatten().and_then(|(_, s)| s.last().map(|s| s.seq)).unwrap_or(0);
+    let mut steps = Steps { run_id: rec.id.clone(), seq, store: &deps.store, on_step };
     steps.emit(
         StepKind::Received,
         &format!("收到 {} 的消息", ctx.sender_name),

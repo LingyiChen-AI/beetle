@@ -19,13 +19,15 @@
 //!
 //! `Supervisor::new` 必须在 tokio 运行时内调用（记下当前运行时句柄，之后的方法可以在任意线程调用）。
 
+use crate::choice::{self, CardState, ChoiceRecord, ChoiceRequest, Claim};
+use crate::materials::{self, Materials};
 use crate::agent::{AgentEngine, PromptContext, claude::Claude, codex::Codex};
 use crate::dispatcher::queue::{Executor, Queue};
 use crate::dispatcher::pr_link::{self, PrDedupe, PrRef};
 use crate::pr_comment::CommentOutcome;
 use crate::dispatcher::{AgentNoticeThrottle, Decision, Dedupe, Job, append_quoted_prs, attach_resume, copy, decide_all, wants_quoted_prs};
 use crate::feishu::lark_cli::{LarkOps, SystemLark};
-use crate::feishu::transport::{self, Client, Config, IncomingMessage, Status};
+use crate::feishu::transport::{self, CardAction, Client, Config, IncomingMessage, MediaRef, SentMessage, Status};
 use crate::onboard;
 use crate::review_card;
 use crate::runner::{self, RunInput, RunnerDeps};
@@ -99,6 +101,8 @@ pub trait EventSink: Send + Sync {
 pub type EnvGate = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 
 pub type MessageHandler = Box<dyn Fn(IncomingMessage) -> bool + Send + Sync>;
+/// 卡片点击：返回要带给飞书的应答（提示、新卡片）。必须很快返回。
+pub type CardHandler = Box<dyn Fn(CardAction) -> Option<serde_json::Value> + Send + Sync>;
 pub type StatusHandler = Box<dyn Fn(Status) + Send + Sync>;
 
 /// 传输层抽象：生产用 `FeishuTransport`（包 `feishu::transport::Client`），测试用假实现。
@@ -106,7 +110,7 @@ pub type StatusHandler = Box<dyn Fn(Status) + Send + Sync>;
 pub trait Transport: Send + Sync {
     /// 一直运行到 `stop` 变为 true（或飞书应用被删除）。内部自行断线重连，并通过 `on_status` 报告。
     /// `on_message` 必须立即返回（只入队），返回值表示是否接收（true = 向飞书确认）。
-    fn run(&self, stop: watch::Receiver<bool>, on_message: MessageHandler, on_status: StatusHandler) -> BoxFuture<'_, ()>;
+    fn run(&self, stop: watch::Receiver<bool>, on_message: MessageHandler, on_card: CardHandler, on_status: StatusHandler) -> BoxFuture<'_, ()>;
     /// 回复一条消息，返回新消息的 message_id。
     fn reply<'a>(&'a self, message_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<Option<String>, String>>;
     /// 用消息卡片回复，返回新消息的 message_id。默认不支持（调用方退回发纯文本）。
@@ -134,6 +138,22 @@ pub trait Transport: Send + Sync {
     fn chat_members<'a>(&'a self, _chat_id: &'a str) -> BoxFuture<'a, Result<Vec<(String, String)>, String>> {
         Box::pin(async { Err("传输层不支持读成员".to_string()) })
     }
+    /// 上传消息用的图片，返回 image_key。
+    fn upload_image<'a>(&'a self, _name: &'a str, _bytes: &'a [u8]) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async { Err("传输层不支持上传图片".to_string()) })
+    }
+    /// 读一条消息；已撤回返回 None。
+    fn message<'a>(&'a self, _message_id: &'a str) -> BoxFuture<'a, Result<Option<SentMessage>, String>> {
+        Box::pin(async { Err("传输层不支持读消息".to_string()) })
+    }
+    /// 读群 / 话题里一段时间内的消息。
+    fn recent_messages<'a>(&'a self, _thread: Option<&'a str>, _chat_id: &'a str, _from_ms: i64, _to_ms: i64) -> BoxFuture<'a, Result<Vec<SentMessage>, String>> {
+        Box::pin(async { Err("传输层不支持读消息".to_string()) })
+    }
+    /// 下载消息里的图片 / 视频到文件，返回字节数。
+    fn download<'a>(&'a self, _m: &'a MediaRef, _dest: &'a std::path::Path, _max: u64) -> BoxFuture<'a, Result<u64, String>> {
+        Box::pin(async { Err("传输层不支持下载".to_string()) })
+    }
 }
 
 /// 按机器人配置建传输层（生产实现在这里读 App Secret）。
@@ -143,8 +163,8 @@ pub type TransportFactory = Arc<dyn Fn(&Bot) -> Result<Arc<dyn Transport>, Strin
 pub struct FeishuTransport(pub Client);
 
 impl Transport for FeishuTransport {
-    fn run(&self, stop: watch::Receiver<bool>, on_message: MessageHandler, on_status: StatusHandler) -> BoxFuture<'_, ()> {
-        Box::pin(self.0.run(stop, on_message, on_status))
+    fn run(&self, stop: watch::Receiver<bool>, on_message: MessageHandler, on_card: CardHandler, on_status: StatusHandler) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.run(stop, on_message, on_card, on_status))
     }
 
     fn reply<'a>(&'a self, message_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<Option<String>, String>> {
@@ -179,6 +199,22 @@ impl Transport for FeishuTransport {
 
     fn chat_members<'a>(&'a self, chat_id: &'a str) -> BoxFuture<'a, Result<Vec<(String, String)>, String>> {
         Box::pin(self.0.chat_members(chat_id))
+    }
+
+    fn upload_image<'a>(&'a self, name: &'a str, bytes: &'a [u8]) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(self.0.upload_image(name, bytes))
+    }
+
+    fn message<'a>(&'a self, message_id: &'a str) -> BoxFuture<'a, Result<Option<SentMessage>, String>> {
+        Box::pin(self.0.message(message_id))
+    }
+
+    fn recent_messages<'a>(&'a self, thread: Option<&'a str>, chat_id: &'a str, from_ms: i64, to_ms: i64) -> BoxFuture<'a, Result<Vec<SentMessage>, String>> {
+        Box::pin(self.0.recent_messages(thread, chat_id, from_ms, to_ms))
+    }
+
+    fn download<'a>(&'a self, m: &'a MediaRef, dest: &'a std::path::Path, max: u64) -> BoxFuture<'a, Result<u64, String>> {
+        Box::pin(self.0.download(m, dest, max))
     }
 }
 
@@ -321,8 +357,8 @@ enum Reaction {
 
 #[derive(Default)]
 struct Recent {
-    /// run_id → (机器人 id, 触发消息, 贴链接触发时的 PR)
-    map: HashMap<String, (String, IncomingMessage, Option<PrRef>)>,
+    /// run_id → 当时的任务
+    map: HashMap<String, Job>,
     order: VecDeque<String>,
 }
 
@@ -412,6 +448,7 @@ impl Supervisor {
         runner::purge_raw_logs(retention);
         // 过期的 PR 检出目录：启动时清一次，之后每天清一次（后台线程，不拖慢启动）
         crate::code_cache::start_daily_purge();
+        choice::purge();
         // 内存里的主人身份是 union_id（跨应用一致）；open_id 只给脚本里的 lark-cli 比对用。
         let owner = cfg.and_then(|c| c.owner_union_id);
         Supervisor {
@@ -493,6 +530,7 @@ impl Supervisor {
         }
         inner.set_bot_state(&shared, BotState::Connecting);
 
+        let card_queue = queue.clone();
         let on_message: MessageHandler = {
             let (weak, shared) = (weak.clone(), shared.clone());
             Box::new(move |msg| {
@@ -505,6 +543,13 @@ impl Supervisor {
                 true
             })
         };
+        let on_card: CardHandler = {
+            let (weak, shared) = (weak.clone(), shared.clone());
+            Box::new(move |action| {
+                let inner = weak.upgrade().filter(|_| !shared.stopped.load(Ordering::SeqCst))?;
+                inner.on_card(&shared, &card_queue, action)
+            })
+        };
         let on_status: StatusHandler = {
             let (weak, shared) = (weak.clone(), shared.clone());
             Box::new(move |status| {
@@ -515,7 +560,7 @@ impl Supervisor {
         };
         inner.rt.spawn(async move {
             let transport = shared.transport.clone();
-            transport.run(stop_rx, on_message, on_status).await;
+            transport.run(stop_rx, on_message, on_card, on_status).await;
             let Some(inner) = weak.upgrade() else { return };
             {
                 let mut bots = lock(&inner.bots);
@@ -577,7 +622,7 @@ impl Supervisor {
     /// 用同一条触发消息重新运行一次（生成新的运行记录）。只支持本次客户端启动后收到的消息，且机器人要在运行。
     pub fn retry_run(&self, run_id: &str) -> Result<(), String> {
         let inner = &self.inner;
-        let (bot_id, msg, pr) = lock(&inner.recent)
+        let Job { bot_id, msg, pr, choice, .. } = lock(&inner.recent)
             .map
             .get(run_id)
             .cloned()
@@ -596,8 +641,10 @@ impl Supervisor {
             msg,
             resume: None,
             pr,
+            // 点过卡片的运行重试时沿用当时的选择和素材，不再问一遍
+            choice,
         };
-        let job = attach_resume(job, &bot, &inner.deps.runner.store);
+        let job = if job.choice.is_some() { job } else { attach_resume(job, &bot, &inner.deps.runner.store) };
         inner.submit(&rt.shared, &rt.queue, &bot, job);
         Ok(())
     }
@@ -869,7 +916,8 @@ impl Inner {
     }
 
     /// 插入排队记录并入队；另起一个任务等它结束，处理「排队中被取消」和「执行器异常」。
-    fn submit(self: &Arc<Self>, shared: &Arc<BotShared>, queue: &Queue, bot: &Bot, job: Job) {
+    /// 返回前面还有几个任务；马上开始（或机器人已停止）为 None。
+    fn submit(self: &Arc<Self>, shared: &Arc<BotShared>, queue: &Queue, bot: &Bot, job: Job) -> Option<usize> {
         let rec = RunRecord {
             id: job.run_id.clone(),
             bot_id: bot.id.clone(),
@@ -897,6 +945,8 @@ impl Inner {
         let pr_key = job.pr.as_ref().map(PrRef::key);
         let queued_rec = rec.clone();
         let mut notice_tx = None;
+        // 点卡片来的：排队情况已经写在卡片上，不再另发一句
+        let on_card = job.choice.is_some();
         let handle = {
             // 与 stop 同一把锁：stop 之后不再入队；入队的 id 在 stop 取 id 时一定已在队列里。
             let mut active = lock(&shared.active);
@@ -905,7 +955,7 @@ impl Inner {
                 if let Some(k) = &pr_key {
                     lock(&shared.prs).release(k, &run_id);
                 }
-                return;
+                return None;
             }
             if let Err(e) = self.deps.runner.store.insert_run(&rec) {
                 log(format!("写入排队记录失败：{e}"));
@@ -918,7 +968,7 @@ impl Inner {
                     recent.map.remove(&old);
                 }
                 recent.order.push_back(run_id.clone());
-                recent.map.insert(run_id.clone(), (bot.id.clone(), job.msg.clone(), job.pr.clone()));
+                recent.map.insert(run_id.clone(), job.clone());
             }
             active.insert(run_id.clone());
             // 入队时就加「处理中」表情（spec §7：排队时先给原消息加表情）。
@@ -937,6 +987,9 @@ impl Inner {
             let notice = handle.ahead.map(|n| {
                 let (t, text, m) = (shared.transport.clone(), copy::QUEUED.replace("{n}", &n.to_string()), mid.clone());
                 let queued_sent = self.rt.spawn(async move {
+                    if on_card {
+                        return;
+                    }
                     if let Err(e) = t.reply(&m, &text).await {
                         log(format!("排队提示发送失败：{e}"));
                     }
@@ -945,6 +998,7 @@ impl Inner {
             });
             let _ = tx.send(notice);
         }
+        let ahead = handle.ahead;
         // 不在 active 锁内通知 EventSink
         self.deps.events.run_updated(RunUpdatedEvent { run: queued_rec });
         let (weak, shared) = (Arc::downgrade(self), shared.clone());
@@ -968,6 +1022,104 @@ impl Inner {
                 lock(&shared.prs).release(&k, &run_id);
             }
         });
+        ahead
+    }
+
+    /// 用户点了选择卡片：校验、记下选择、入队，应答里带提示和新卡片。只做本机读写，不等网络。
+    fn on_card(self: &Arc<Self>, shared: &Arc<BotShared>, queue: &Queue, a: CardAction) -> Option<serde_json::Value> {
+        let field = |k: &str| a.value.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+        let (id, option) = (field("choice"), field("option"));
+        if id.is_empty() || option.is_empty() {
+            return None;
+        }
+        let toast = |kind: &str, text: &str| serde_json::json!({ "toast": { "type": kind, "content": text } });
+        let with_card = |mut v: serde_json::Value, card: serde_json::Value| {
+            v["card"] = serde_json::json!({ "type": "raw", "data": card });
+            v
+        };
+        let cfg = shared.config();
+        let bot = find_bot(&cfg, &shared.bot_id);
+        let Some(rec) = choice::get(id) else { return Some(toast("warning", copy::CHOICE_EXPIRED)) };
+        // 群被移除、改成只发消息，或私聊资格被取消后，点击不再运行
+        let allowed = bot.as_ref().is_some_and(|b| {
+            if rec.msg.is_group {
+                return b.groups.iter().any(|g| g.chat_id == rec.msg.chat_id && !g.notify_only);
+            }
+            let owner = lock(&self.owner).clone();
+            crate::dispatcher::is_owner(&rec.msg, owner.as_deref()) || b.p2p_allow.iter().any(|u| u.matches(rec.msg.sender_union_id.as_deref(), &rec.msg.sender_open_id))
+        });
+        let Some(bot) = bot.filter(|_| allowed) else { return Some(toast("warning", copy::CHOICE_NOT_ENABLED)) };
+        match choice::claim(id, option, &bot.id, &a.operator_open_id, now_ms()) {
+            Ok(Claim::Picked(rec)) => {
+                log(format!("选择卡片 {id} 选了 {option}，接着做消息 {}", rec.msg.message_id));
+                let job = Job {
+                    run_id: uuid::Uuid::new_v4().to_string(),
+                    bot_id: bot.id.clone(),
+                    msg: rec.msg.clone(),
+                    resume: rec.session_id.clone().filter(|_| rec.engine == bot.engine),
+                    needs_onboard: false,
+                    pr: None,
+                    choice: Some(rec.clone()),
+                };
+                let ahead = self.submit(shared, queue, &bot, job);
+                Some(with_card(toast("success", copy::CHOICE_PICKED), rec.card(CardState::Picked { ahead })))
+            }
+            Ok(Claim::Already(rec)) => Some(with_card(toast("info", copy::CHOICE_ALREADY), rec.card(CardState::Done))),
+            Ok(Claim::NotOwner) => Some(toast("warning", copy::CHOICE_NOT_OWNER)),
+            Ok(Claim::Expired) => Some(with_card(toast("warning", copy::CHOICE_EXPIRED), rec.card(CardState::Expired))),
+            Ok(Claim::Unknown) => Some(toast("warning", copy::CHOICE_EXPIRED)),
+            Err(e) => {
+                log(format!("处理选择卡片 {id} 的点击失败：{e}"));
+                Some(toast("error", copy::CHOICE_ERROR))
+            }
+        }
+    }
+
+    /// Agent 要让用户选：上传预览图、存记录、发卡片；卡片发不出去改发文字列表。
+    /// 没写选择文件返回 false（照常回复）；写了但格式不对也返回 false，原因记日志。
+    async fn offer_choice(&self, t: &Arc<dyn Transport>, bot: &Bot, msg: &IncomingMessage, rec: &mut RunRecord, file: &std::path::Path, materials: &Materials) -> bool {
+        let loaded = ChoiceRequest::load(file);
+        let _ = std::fs::remove_file(file);
+        let mut request = match loaded {
+            Ok(Some(r)) => r,
+            Ok(None) => return false,
+            Err(e) => {
+                log(format!("运行 {} 的选择卡片没发：{e}", rec.id));
+                return false;
+            }
+        };
+        let uploads = request.options.iter().map(|o| async {
+            let path = std::path::Path::new(o.image.as_deref()?);
+            let name = path.file_name()?.to_str()?;
+            let bytes = tokio::fs::read(path).await.map_err(|e| log(format!("读预览图 {} 失败：{e}", path.display()))).ok()?;
+            t.upload_image(name, &bytes).await.map_err(|e| log(format!("预览图上传失败（卡片上不带图）：{e}"))).ok()
+        });
+        let keys = futures_util::future::join_all(uploads).await;
+        for (o, k) in request.options.iter_mut().zip(keys) {
+            o.image_key = k;
+        }
+        let choice = ChoiceRecord::new(&bot.id, msg.clone(), bot.engine, rec.session_id.clone(), request, materials.clone(), now_ms());
+        // 先存再发：卡片一出现就可能被点
+        let sent = match choice.save() {
+            Ok(()) => t.reply_card(&rec.trigger_message_id, &choice.card(CardState::Waiting)).await,
+            Err(e) => Err(e),
+        };
+        rec.final_reply = Some(choice.fallback_text());
+        match sent {
+            Ok(id) => {
+                rec.reply_message_id = id;
+                if let Err(e) = self.deps.runner.store.update_run(rec) {
+                    log(format!("更新运行记录失败：{e}"));
+                }
+                self.deps.events.run_updated(RunUpdatedEvent { run: rec.clone() });
+            }
+            Err(e) => {
+                log(format!("运行 {} 的选择卡片发送失败，改发文字：{e}", rec.id));
+                choice::remove(&choice.id);
+                self.reply_and_record(t, rec, &choice.fallback_text()).await;
+            }
+        }
+        true
     }
 
     fn spawn_add_reaction(&self, shared: &Arc<BotShared>, run_id: &str, mid: &str) {
@@ -1045,6 +1197,32 @@ impl Inner {
         let (sender_name, parent_text) = self.resolve_people(&msg).await;
         let sender_name = if msg.from_bot { copy::BOT_SENDER.to_string() } else { sender_name };
         let owner = lock(&self.owner).clone();
+        // 附带的图片、视频：点卡片接着做的沿用第一次收到的
+        let materials = match &job.choice {
+            Some(c) => c.materials.clone(),
+            None if bot.accept_media && !msg.from_bot => {
+                let dir = crate::workspace::materials_dir_for(&bot.id, &group.slug, &job.run_id);
+                tokio::select! {
+                    m = materials::collect(&*t, &msg, &dir) => m,
+                    _ = cancel.cancelled() => {
+                        self.finish_cancelled(&t, &job.run_id).await;
+                        return;
+                    }
+                }
+            }
+            None => Materials::default(),
+        };
+        let extra: Vec<String> = [msg.from_bot.then(|| copy::BOT_TRIGGER_NOTE.to_string()), materials.note(), job.choice.as_ref().map(|c| c.picked_note())]
+            .into_iter()
+            .flatten()
+            .collect();
+        let choice_file = crate::workspace::choice_file_for(&bot.id, &group.slug, &job.run_id);
+        // 机器人发的消息没有人能点；代码审查有自己的卡片
+        let extra_env = if msg.from_bot || bot.is_code_review() {
+            vec![]
+        } else {
+            vec![("BEETLE_CHOICE_FILE".to_string(), choice_file.to_string_lossy().replace('\\', "/"))]
+        };
         let ctx = PromptContext {
             chat_id: msg.chat_id.clone(),
             group_name: group.name.clone(),
@@ -1059,20 +1237,25 @@ impl Inner {
             time: format_time(msg.create_time_ms),
             pr_url: job.pr.as_ref().map(PrRef::url),
             followup: None,
-            extra: msg.from_bot.then(|| copy::BOT_TRIGGER_NOTE.to_string()),
+            extra: (!extra.is_empty()).then(|| extra.join("\n\n")),
             from_bot: msg.from_bot,
         };
-        let input = RunInput {
+        let input = |resume: Option<String>| RunInput {
             run_id: job.run_id.clone(),
             bot: bot.clone(),
             group: group.clone(),
             cfg: cfg.clone(),
             ctx: ctx.clone(),
-            resume: job.resume.clone(),
+            resume,
             sender_union_id: msg.sender_union_id.clone(),
-            extra_env: vec![],
+            extra_env: extra_env.clone(),
         };
-        let (mut rec, outcome) = runner::run_once(input, &self.deps.runner, cancel.clone(), self.on_step()).await;
+        let (mut rec, mut outcome) = runner::run_once(input(job.resume.clone()), &self.deps.runner, cancel.clone(), self.on_step()).await;
+        // 点了卡片、原来的会话却接不上（会话被清理等，一个字都没生成）：需求和素材都在，新开一次
+        if job.choice.is_some() && job.resume.is_some() && matches!(outcome, runner::Outcome::Failed(_)) && rec.usage.output_tokens == 0 && !cancel.is_cancelled() {
+            log(format!("运行 {} 接不上原来的会话，重新开始", rec.id));
+            (rec, outcome) = runner::run_once(input(None), &self.deps.runner, cancel.clone(), self.on_step()).await;
+        }
         if bot.is_code_review()
             && let runner::Outcome::Replied(text) = &outcome
         {
@@ -1110,8 +1293,14 @@ impl Inner {
             return;
         }
         let files_dir = crate::workspace::reply_files_dir_for(&bot.id, &group.slug, &job.run_id);
+        if matches!(outcome, runner::Outcome::Replied(_)) && self.offer_choice(&t, &bot, &msg, &mut rec, &choice_file, &materials).await {
+            crate::workspace::cleanup_reply_files(&files_dir);
+            return;
+        }
         let text = lock(&self.throttle).reply(&bot.id, &outcome, bot.engine, bot.timeout_minutes);
         if matches!(outcome, runner::Outcome::Replied(_)) {
+            // 没收到的素材由客户端如实补一句，不靠 Agent 记得说（点卡片来的，卡片上已经写过）
+            let text = if job.choice.is_some() || materials.problems.is_empty() { text } else { format!("{text}\n\n没收到的素材：{}", materials.problems.join("；")) };
             if bot.reply_card {
                 self.reply_markdown_and_record(&t, &mut rec, &text).await;
             } else {
@@ -1122,6 +1311,7 @@ impl Inner {
             self.send_reply_files(&t, &mut rec, &files_dir).await;
         } else {
             crate::workspace::cleanup_reply_files(&files_dir);
+            let _ = std::fs::remove_file(&choice_file);
             self.reply_and_record(&t, &mut rec, &text).await;
         }
     }

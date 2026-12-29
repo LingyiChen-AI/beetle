@@ -23,6 +23,8 @@ pub struct Job {
     pub needs_onboard: bool,
     /// 群里贴 PR 链接触发时的那个 PR（一条消息多个链接各一个任务）；@ 触发为 None。
     pub pr: Option<PrRef>,
+    /// 用户点了选择卡片后接着做的那次运行：带着已选好的记录；其他情况为 None。
+    pub choice: Option<Box<crate::choice::ChoiceRecord>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,6 +122,7 @@ pub fn decide_all(
                 resume: None,
                 needs_onboard: false,
                 pr: None,
+                choice: None,
             })],
             Some(_) => vec![Decision::Ignore("bot-no-keyword")],
             None => vec![Decision::Ignore("group-not-registered")],
@@ -145,6 +148,7 @@ pub fn decide_all(
             resume: None,
             needs_onboard,
             pr,
+            choice: None,
         };
         if links.is_empty() {
             return vec![Decision::Run(job(None))];
@@ -306,6 +310,7 @@ mod tests {
             create_time_ms: 0,
             mention_union_ids: vec![],
             from_bot: false,
+            ..Default::default()
         }
     }
 
@@ -552,7 +557,7 @@ mod tests {
     fn job_replying_to(parent: Option<&str>) -> Job {
         let mut m = msg("m9", "oc_a", "ou_u");
         m.parent_id = parent.map(String::from);
-        Job { run_id: "r9".into(), bot_id: "b1".into(), msg: m, resume: None, needs_onboard: false, pr: None }
+        Job { run_id: "r9".into(), bot_id: "b1".into(), msg: m, resume: None, needs_onboard: false, pr: None, choice: None }
     }
 
     #[test]

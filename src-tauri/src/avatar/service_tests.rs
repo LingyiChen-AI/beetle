@@ -172,7 +172,7 @@ impl crate::avatar::pr_merge::PrApi for FakePr {
 struct IdleTransport(Arc<AtomicUsize>);
 
 impl Transport for IdleTransport {
-    fn run(&self, mut stop: watch::Receiver<bool>, _on_message: MessageHandler, on_status: StatusHandler) -> BoxFuture<'_, ()> {
+    fn run(&self, mut stop: watch::Receiver<bool>, _on_message: MessageHandler, _on_card: crate::supervisor::CardHandler, on_status: StatusHandler) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.0.fetch_add(1, Ordering::SeqCst);
             on_status(Status::Connected);
@@ -870,6 +870,7 @@ fn group_slug_and_incoming_conversion() {
         create_time_ms: 0,
         mention_union_ids: vec!["on_bot".into()],
         from_bot: false,
+        ..Default::default()
     };
     let raw = incoming_to_raw(m.clone(), av, NOW).unwrap();
     assert_eq!(raw.chat_name, "研发群");

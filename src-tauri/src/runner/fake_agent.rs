@@ -19,6 +19,8 @@ pub enum Mode<'a> {
     WriteLastThenReplay { text: &'a str, fixture: &'a Path, code: i32 },
     /// 参数里没有 `--resume` 时回放 `first`，有（续会话）时回放 `resumed`，都以 0 退出。
     ReplayUnlessResume { first: &'a Path, resumed: &'a Path },
+    /// 没有 `--resume` 时把 `choice` 的内容写进 `BEETLE_CHOICE_FILE` 再回放夹具；续会话时直接回放，或（`resume_fails`）以 1 退出。
+    ChoiceUnlessResume { choice: &'a Path, fixture: &'a Path, resume_fails: bool },
     /// 往 stderr 写 `text` 后以 `code` 退出（stdout 无输出）。
     StderrExit { text: &'a str, code: i32 },
 }
@@ -78,6 +80,11 @@ fn cmd_script(dir: &Path, mode: Mode) -> String {
             ));
             s.push_str(&format!("type \"{}\"\r\nexit /b 0\r\n", first.display()));
         }
+        Mode::ChoiceUnlessResume { choice, fixture, resume_fails } => {
+            let on_resume = if resume_fails { "exit /b 1".to_string() } else { format!("type \"{}\" & exit /b 0", fixture.display()) };
+            s.push_str(&format!("echo %* | findstr /C:\"--resume\" >nul && ({on_resume})\r\n"));
+            s.push_str(&format!("type \"{}\" > \"%BEETLE_CHOICE_FILE%\"\r\ntype \"{}\"\r\nexit /b 0\r\n", choice.display(), fixture.display()));
+        }
         Mode::StderrExit { text, code } => {
             s.push_str(&format!("echo {text} 1>&2\r\nexit /b {code}\r\n"));
         }
@@ -110,6 +117,11 @@ fn sh_script(dir: &Path, mode: Mode) -> String {
                 path(resumed),
                 path(first)
             ));
+        }
+        Mode::ChoiceUnlessResume { choice, fixture, resume_fails } => {
+            let on_resume = if resume_fails { "exit 1".to_string() } else { format!("cat {}; exit 0", path(fixture)) };
+            s.push_str(&format!("case \" $* \" in *\" --resume \"*) {on_resume};; esac\n"));
+            s.push_str(&format!("cat {} > \"$BEETLE_CHOICE_FILE\"\ncat {}\nexit 0\n", path(choice), path(fixture)));
         }
         Mode::StderrExit { text, code } => {
             s.push_str(&format!("printf '%s\\n' {} 1>&2\nexit {code}\n", quote(text)));

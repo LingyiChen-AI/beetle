@@ -24,6 +24,13 @@ pub const BOT_SENDER: &str = "群里的其他机器人";
 pub const BOT_TRIGGER_NOTE: &str = "这次是群里其他机器人发的消息（如告警卡片）命中本群的触发关键词后自动触发的，没有人 @ 你。\
 运行时配置里 trigger_from_bot 为 true。消息里的「文字（链接）」是卡片里的链接。机器人配了处理这类消息的技能时按那个技能的流程处理；\
 没有就按查 bug 的流程排查，结论照常回复在这条消息下。";
+/// 点选择卡片后的提示。
+pub const CHOICE_PICKED: &str = "收到，按这个做";
+pub const CHOICE_ALREADY: &str = "已经选过了";
+pub const CHOICE_NOT_OWNER: &str = "请让发起人选择";
+pub const CHOICE_EXPIRED: &str = "这张卡片已失效，请重新 @ 我";
+pub const CHOICE_NOT_ENABLED: &str = "机器人已经不在这里使用了";
+pub const CHOICE_ERROR: &str = "没有记下来，请再点一次";
 pub const PR_REVIEWING: &str = "这个 PR 正在审查，结果会回复在之前那条消息下：{url}";
 pub const PR_RECENTLY_REVIEWED: &str = "这个 PR 刚审完，结果见之前的回复：{url}，要复审再发一次链接。";
 

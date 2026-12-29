@@ -130,6 +130,10 @@ pub struct Bot {
     /// 排队 / 开始制作时在群里提示（默认关）：排队时告诉对方前面还有几个，轮到时说一声。出视频这类慢、并发低的机器人打开。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queue_notice: bool,
+    /// 接收 @ 时附带的图片和视频（默认关）：下载到工作目录给 Agent 当素材，见 `materials`。
+    /// 飞书应用需开通 `im:message:readonly`；要收「先发图、再 @」的，还需 `im:message.group_msg`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accept_media: bool,
     /// 私聊白名单：除了主人，这些人私聊机器人也照常运行（和主人私聊自测一样）。在配置页从「最近被拒的私聊」里添加。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub p2p_allow: Vec<P2pUser>,
@@ -192,6 +196,7 @@ impl Bot {
             allow_override: Vec::new(),
             accept_bot_messages: false,
             queue_notice: false,
+            accept_media: false,
             p2p_allow: Vec::new(),
         }
     }
@@ -955,9 +960,9 @@ mod tests {
     #[test]
     fn queue_notice_defaults_false_and_not_written() {
         let b = Bot::new_default("b", "n", "cli_x");
-        assert!(!b.queue_notice);
+        assert!(!b.queue_notice && !b.accept_media);
         let v = serde_json::to_value(&b).unwrap();
-        assert!(v.get("queue_notice").is_none());
+        assert!(v.get("queue_notice").is_none() && v.get("accept_media").is_none());
         let mut v2 = v.clone();
         v2["queue_notice"] = serde_json::json!(true);
         assert!(serde_json::from_value::<Bot>(v2).unwrap().queue_notice);

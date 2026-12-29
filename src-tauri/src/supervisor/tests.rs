@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 enum Cmd {
     Status(Status),
     Msg(IncomingMessage),
+    Card(CardAction, tokio::sync::oneshot::Sender<Option<serde_json::Value>>),
 }
 
 struct FakeTransport {
@@ -47,6 +48,10 @@ struct FakeTransport {
     video_unsupported: AtomicBool,
     /// 回复这段文本前先等这么久（模拟慢网络，测提示的先后）。
     slow_reply: Mutex<Option<(String, Duration)>>,
+    /// 读得到的历史消息；None = 没有权限。
+    history: Mutex<Option<Vec<SentMessage>>>,
+    /// 素材内容，键是资源 key；没有的下载失败。
+    blobs: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 impl FakeTransport {
@@ -68,6 +73,8 @@ impl FakeTransport {
             fail_video: AtomicBool::new(false),
             video_unsupported: AtomicBool::new(false),
             slow_reply: Mutex::new(None),
+            history: Mutex::new(None),
+            blobs: Mutex::default(),
         })
     }
 
@@ -77,6 +84,21 @@ impl FakeTransport {
 
     fn msg(&self, m: IncomingMessage) {
         assert!(self.tx.send(Cmd::Msg(m)).is_ok(), "传输层任务已结束");
+    }
+
+    /// 点一下卡片，返回给飞书的应答。
+    async fn tap(&self, who: &str, choice: &str, option: &str) -> Option<serde_json::Value> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let a = CardAction { operator_open_id: who.into(), value: serde_json::json!({ "choice": choice, "option": option }) };
+        assert!(self.tx.send(Cmd::Card(a, tx)).is_ok());
+        rx.await.unwrap()
+    }
+
+    /// 第 n 张选择卡片的编号。
+    fn choice_id(&self, n: usize) -> String {
+        let cards = self.cards.lock().unwrap();
+        let s = cards[n].1.to_string();
+        s.split("\"choice\":\"").nth(1).unwrap().split('"').next().unwrap().to_string()
     }
 
     fn log(&self) -> Vec<String> {
@@ -104,7 +126,7 @@ impl FakeTransport {
 }
 
 impl Transport for FakeTransport {
-    fn run(&self, mut stop: watch::Receiver<bool>, on_message: MessageHandler, on_status: StatusHandler) -> BoxFuture<'_, ()> {
+    fn run(&self, mut stop: watch::Receiver<bool>, on_message: MessageHandler, on_card: CardHandler, on_status: StatusHandler) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let mut rx = self.rx.lock().await;
             loop {
@@ -117,6 +139,7 @@ impl Transport for FakeTransport {
                         }
                         Some(Cmd::Status(s)) => on_status(s),
                         Some(Cmd::Msg(m)) => { on_message(m); }
+                        Some(Cmd::Card(a, tx)) => { let _ = tx.send(on_card(a)); }
                         None => break,
                     },
                 }
@@ -161,6 +184,26 @@ impl Transport for FakeTransport {
             self.cards.lock().unwrap().push((message_id.to_string(), card.clone()));
             let n = self.replies.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(Some(format!("om_reply_{n}")))
+        })
+    }
+
+    fn upload_image<'a>(&'a self, name: &'a str, _bytes: &'a [u8]) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move { if name.contains("bad") { Err("图片太大".into()) } else { Ok(format!("key_{name}")) } })
+    }
+
+    fn message<'a>(&'a self, message_id: &'a str) -> BoxFuture<'a, Result<Option<SentMessage>, String>> {
+        Box::pin(async move { Ok(self.history.lock().unwrap().as_ref().ok_or("没有权限")?.iter().find(|m| m.message_id == message_id).cloned()) })
+    }
+
+    fn recent_messages<'a>(&'a self, _t: Option<&'a str>, _c: &'a str, _f: i64, _to: i64) -> BoxFuture<'a, Result<Vec<SentMessage>, String>> {
+        Box::pin(async move { self.history.lock().unwrap().clone().ok_or("没有权限".to_string()) })
+    }
+
+    fn download<'a>(&'a self, m: &'a MediaRef, dest: &'a std::path::Path, _max: u64) -> BoxFuture<'a, Result<u64, String>> {
+        Box::pin(async move {
+            let b = self.blobs.lock().unwrap().get(&m.key).cloned().ok_or("超过 100 MB")?;
+            std::fs::write(dest, &b).unwrap();
+            Ok(b.len() as u64)
         })
     }
 
@@ -352,6 +395,7 @@ fn msg(mid: &str, chat: &str, sender: &str) -> IncomingMessage {
         create_time_ms: 1763548800123,
         mention_union_ids: vec![],
         from_bot: false,
+        ..Default::default()
     }
 }
 
@@ -1512,4 +1556,146 @@ async fn start_notice_never_before_queue_notice() {
     assert_eq!(t.replies_to("om_2")[..2], [queued_text(1), started_text(120)]);
     assert!(h.sup.cancel_run(&h.run_for("om_2").unwrap().id));
     until("第二条结束", || t.replies_to("om_2").len() >= 3).await;
+}
+
+// ---------- 选择卡片与素材 ----------
+
+fn choice_harness(resume_fails: bool, edit: impl Fn(&mut Bot)) -> H {
+    let mut b = bot("b1", vec![group("oc_g1", Trigger::All)]);
+    edit(&mut b);
+    harness_with(
+        cfg_with(vec![b]),
+        |dir| {
+            std::fs::write(dir.join("a.png"), b"x").unwrap();
+            let img = dir.join("a.png").to_string_lossy().replace('\\', "/");
+            let c = serde_json::json!({
+                "title": "选一个视频风格", "note": "示例产品",
+                "options": [{ "id": "minimal", "name": "极简", "image": img, "prompt": "用极简做" }, { "id": "dark", "name": "深色", "image": "C:/none/bad.png", "prompt": "用深色做" }],
+                "fallback": { "id": "any", "name": "你帮我选", "prompt": "你来定" }
+            });
+            std::fs::write(dir.join("choice.json"), c.to_string()).unwrap();
+            Some(fake_agent::make(dir, Mode::ChoiceUnlessResume { choice: &dir.join("choice.json"), fixture: &fixture_path("claude-ok.jsonl"), resume_fails }))
+        },
+        FakeLark::default(),
+    )
+}
+
+#[tokio::test]
+async fn choice_card_then_click_resumes_and_finishes_once() {
+    let h = choice_harness(false, |_| {});
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_g1", "ou_user"));
+    until("发出选择卡片", || t.cards.lock().unwrap().len() == 1).await;
+    let card = t.cards.lock().unwrap()[0].1.to_string();
+    assert!(card.contains("key_a.png") && card.contains("深色"), "缺图的选项照样在：{card}");
+    assert!(!t.log().iter().any(|l| l.starts_with("reply om_1")), "发了卡片就不再发文字");
+    let id = t.choice_id(0);
+
+    let r = t.tap("ou_other", &id, "dark").await.unwrap();
+    assert_eq!(r["toast"]["content"], copy::CHOICE_NOT_OWNER);
+    assert!(r.get("card").is_none(), "别人点不改卡片");
+    let r = t.tap("ou_user", &id, "dark").await.unwrap();
+    assert!(r["card"]["data"].to_string().contains("已选「深色」，开始制作"), "{r}");
+    let again = t.tap("ou_user", &id, "minimal").await.unwrap();
+    assert_eq!(again["toast"]["content"], copy::CHOICE_ALREADY);
+    assert!(again["card"]["data"].to_string().contains("已选「深色」"));
+
+    until("选完接着做完", || t.log().iter().any(|l| l == "reply om_1 OK")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(h.store.list_runs(None, 10).unwrap().len(), 2, "问一次、做一次，连点不多跑");
+    let args = std::fs::read_to_string(fake_agent::args_file(h.dir.path())).unwrap();
+    assert!(args.contains("--resume 5acf6c3a"), "接着原来的会话：{args}");
+    assert_eq!(t.tap("ou_user", "nope", "dark").await.unwrap()["toast"]["content"], copy::CHOICE_EXPIRED);
+}
+
+#[tokio::test]
+async fn choice_survives_restart_and_starts_over_when_session_is_gone() {
+    let h = choice_harness(true, |_| {});
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_g1", "ou_user"));
+    until("发出选择卡片", || t.cards.lock().unwrap().len() == 1).await;
+    let id = t.choice_id(0);
+    until("第一次运行收尾", || t.log().iter().any(|l| l.starts_with("reaction- om_1"))).await;
+    h.sup.stop("b1");
+    let t = start_connected(&h, "b1").await;
+    assert!(t.tap("ou_user", &id, "dark").await.unwrap()["card"].is_object());
+    // 假 Agent 续会话时以 1 退出，不带 --resume 时又写一次选择文件：看到新卡片说明确实重新开了一次
+    until("重新开始", || t.cards.lock().unwrap().len() == 1).await;
+    let args = std::fs::read_to_string(fake_agent::args_file(h.dir.path())).unwrap();
+    assert!(!args.contains("--resume"));
+    let runs = h.store.list_runs(None, 10).unwrap();
+    assert_eq!(runs.len(), 2);
+    let (_, steps) = h.store.get_run(&runs[0].id).unwrap().unwrap();
+    assert!(steps.windows(2).all(|w| w[1].seq == w[0].seq + 1), "两次的步骤都留着");
+}
+
+#[tokio::test]
+async fn click_after_group_removed_does_not_run() {
+    let h = choice_harness(false, |_| {});
+    let t = start_connected(&h, "b1").await;
+    t.msg(msg("om_1", "oc_g1", "ou_user"));
+    until("发出选择卡片", || t.cards.lock().unwrap().len() == 1).await;
+    config::update(|c| {
+        c.bots[0].groups.clear();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(t.tap("ou_user", &t.choice_id(0), "dark").await.unwrap()["toast"]["content"], copy::CHOICE_NOT_ENABLED);
+    assert_eq!(h.store.list_runs(None, 10).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn choice_card_failure_falls_back_to_text_list() {
+    let h = choice_harness(false, |_| {});
+    let t = start_connected(&h, "b1").await;
+    t.fail_card.store(true, Ordering::SeqCst);
+    t.msg(msg("om_1", "oc_g1", "ou_user"));
+    until("改发文字", || t.log().iter().any(|l| l.starts_with("reply om_1 选一个视频风格") && l.contains("1. 极简"))).await;
+}
+
+#[tokio::test]
+async fn attached_media_is_saved_and_problems_are_reported() {
+    use crate::feishu::transport::MediaKind;
+    let m = |mid: &str, key: &str, kind, name: Option<&str>| MediaRef { message_id: mid.into(), key: key.into(), kind, name: name.map(Into::into) };
+    let h = choice_harness(false, |b| b.accept_media = true);
+    let t = start_connected(&h, "b1").await;
+    t.blobs.lock().unwrap().extend([("i1".to_string(), b"\x89PNG....".to_vec()), ("v1".to_string(), b"\0\0\0\x20ftypisom....".to_vec()), ("exe".to_string(), b"MZ......".to_vec())]);
+    let at = 1763548800123;
+    let sent = |id: &str, from_app: bool, media| SentMessage { message_id: id.into(), sender_open_id: "ou_user".into(), from_app, create_time_ms: at - 60_000, thread_id: None, media };
+    *t.history.lock().unwrap() = Some(vec![
+        sent("om_p", false, vec![m("om_p", "v1", MediaKind::Video, None)]),
+        sent("om_doc", false, vec![m("om_doc", "d", MediaKind::File, Some("无关.docx"))]),
+    ]);
+    let mut q = msg("om_1", "oc_g1", "ou_user");
+    q.parent_id = Some("om_p".into());
+    q.media = vec![
+        m("om_1", "i1", MediaKind::Image, None),
+        m("om_1", "exe", MediaKind::File, Some("装成图片.png")),
+        m("om_1", "zip", MediaKind::File, Some("a.zip")),
+        m("om_1", "big", MediaKind::Video, Some("大.mp4")),
+    ];
+    t.msg(q);
+    until("发出选择卡片", || t.cards.lock().unwrap().len() == 1).await;
+    let card = t.cards.lock().unwrap()[0].1.to_string();
+    assert!(card.contains("已收到 1 张图、1 段视频"), "{card}");
+    for p in ["「装成图片.png」格式打不开", "「a.zip」不是图片或视频", "「大.mp4」超过 100 MB"] {
+        assert!(card.contains(p), "{p}：{card}");
+    }
+    assert!(!card.contains("无关.docx"), "之前发的文档和这次无关，不提");
+    let run = h.run_for("om_1").unwrap();
+    let dir = crate::workspace::materials_dir_for("b1", "test-group", &run.id);
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, vec!["01.png", "05.mp4"], "名字由客户端起，没留下半截文件");
+}
+
+#[tokio::test]
+async fn media_is_ignored_when_switch_is_off() {
+    let h = choice_harness(false, |_| {});
+    let t = start_connected(&h, "b1").await;
+    let mut q = msg("om_1", "oc_g1", "ou_user");
+    q.media = vec![MediaRef { message_id: "om_1".into(), key: "zip".into(), kind: crate::feishu::transport::MediaKind::File, name: Some("a.zip".into()) }];
+    t.msg(q);
+    until("发出选择卡片", || t.cards.lock().unwrap().len() == 1).await;
+    assert!(!t.cards.lock().unwrap()[0].1.to_string().contains("没收到"));
 }

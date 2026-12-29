@@ -496,6 +496,16 @@ pub fn reply_files_dir_for(bot_id: &str, group_slug: &str, run_id: &str) -> Path
         .join(format!("{run_id}.files"))
 }
 
+/// Agent 写「请用户点选」的文件（见 `choice`），和待发附件目录同级。
+pub fn choice_file_for(bot_id: &str, group_slug: &str, run_id: &str) -> PathBuf {
+    reply_files_dir_for(bot_id, group_slug, run_id).with_extension("choice.json")
+}
+
+/// 本次运行收到的素材目录。
+pub fn materials_dir_for(bot_id: &str, group_slug: &str, run_id: &str) -> PathBuf {
+    paths::workspaces_dir().join(bot_id).join(group_slug).join("materials").join(run_id)
+}
+
 fn split_ext(name: &str) -> (&str, String) {
     match name.rsplit_once('.') {
         Some((stem, ext)) => (stem, ext.to_ascii_lowercase()),

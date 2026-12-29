@@ -322,7 +322,7 @@ impl Inner {
                     true
                 });
                 let on_status: StatusHandler = Box::new(move |s| on_st.on_bot_status(s));
-                transport.run(st, on_message, on_status).await;
+                transport.run(st, on_message, Box::new(|_| None), on_status).await;
             });
         }
 
