@@ -102,3 +102,32 @@ def test_catalog_sync_code_list_shows_datasources(tmp_path, monkeypatch, capsys,
     assert "demo_main（mysql，直连，用 db-query 查）" in out
     assert "demo_log（mysql，用技能 my-sql 查，库 demo_log，只读）" in out
     assert "数据源=demo_a" in out and "数据源=无" in out
+
+
+@pytest.mark.parametrize("script_dir", ["bug-hunt", "code-review"])
+def test_catalog_sync_code_follows_repo_url_change(tmp_path, monkeypatch, script_dir):
+    """仓库换了地址：已有的克隆跟着配置改远端。"""
+    monkeypatch.syspath_prepend(str(CATALOG.parent / script_dir / "_shared"))
+    monkeypatch.delitem(sys.modules, "bp_common", raising=False)
+    spec = importlib.util.spec_from_file_location(f"catalog_move_{script_dir.replace('-', '_')}", CATALOG.parent / script_dir / "scripts" / "sync_code.py")
+    sc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sc)
+
+    def g(*args, cwd):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd, check=True, capture_output=True)
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    g("init", "-q", "-b", "release/V1.0", cwd=old)
+    (old / "v.txt").write_text("旧", encoding="utf-8")
+    g("add", ".", cwd=old)
+    g("commit", "-q", "-m", "old", cwd=old)
+    conf = lambda repo: {"code_root": str(tmp_path / "code"), "projects": {"a": {"repo": str(repo)}}}  # noqa: E731
+    write_runtime(tmp_path, monkeypatch, conf(old))
+    sc.sync("a")
+    old.rename(new)
+    (new / "v.txt").write_text("新", encoding="utf-8")
+    g("commit", "-q", "-am", "new", cwd=new)
+    write_runtime(tmp_path, monkeypatch, conf(new))
+    work = sc.sync("a")[0]
+    assert (work / "v.txt").read_text(encoding="utf-8") == "新"

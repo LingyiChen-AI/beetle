@@ -138,6 +138,10 @@ def _ensure_clone(p, root, repo_dir):
     if not (repo_dir / ".git").exists():
         print(f"首次克隆 {p['repo']} → {repo_dir}")
         git(["clone", "--no-checkout", "--", p["repo"], str(repo_dir)], cwd=root, timeout=CLONE_TIMEOUT)
+    elif git(["config", "--get", "remote.origin.url"], cwd=repo_dir, check=False) != p["repo"]:
+        # 仓库换了地址（如换组织）：已有的克隆跟着配置走，否则会一直去拉失效的旧地址
+        print(f"仓库地址有变，远端改为 {p['repo']}")
+        git(["config", "remote.origin.url", p["repo"]], cwd=repo_dir)
     git(["fetch", "origin", "--prune", "--quiet"], cwd=repo_dir)
 
 

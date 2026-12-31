@@ -20,7 +20,7 @@ EXCLUDE_FILE = ROOT / ".opensource-exclude"
 # 内部信息兜底检查：公司名、内部仓库组织、内部文档链接
 BLOCK_PATTERNS = [
     re.compile(p, re.I)
-    for p in [r"freecall", r"chengduzhihuige", r"RD-Department3", r"feishu\.cn/(docx|wiki|sheets)/[A-Za-z0-9]{10,}"]
+    for p in [r"freecall", r"chengduzhihuige", r"RD-Department", r"feishu\.cn/(docx|wiki|sheets)/[A-Za-z0-9]{10,}"]
 ]
 # 依赖锁文件里的第三方包名可能碰巧命中，不检查
 SKIP_CHECK = {"src-tauri/Cargo.lock", "pnpm-lock.yaml", "scripts/export_opensource.py"}

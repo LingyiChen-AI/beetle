@@ -112,6 +112,25 @@ def test_sync_code_uses_separate_worktree_per_branch(tmp_path, monkeypatch):
         sync_code.sync("a", "release/V9.9")
 
 
+def test_sync_code_follows_repo_url_change(tmp_path, monkeypatch):
+    """仓库换了地址（如 Gitee 换组织）：已有的克隆跟着配置改远端，不再去拉已失效的旧地址。"""
+    origin = make_origin(tmp_path)
+    code = tmp_path / "code"
+    write_runtime(tmp_path, monkeypatch, {"code_root": str(code), "projects": {"a": {"repo": str(origin)}}})
+    sync_code.sync("a")
+    moved = tmp_path / "moved"
+    origin.rename(moved)
+    _git("checkout", "-q", "release/V3.3", cwd=moved)
+    (moved / "v.txt").write_text("新地址", encoding="utf-8")
+    _git("commit", "-q", "-am", "moved", cwd=moved)
+    _git("update-ref", "refs/pull/7/head", "HEAD", cwd=moved)
+    write_runtime(tmp_path, monkeypatch, {"code_root": str(code), "projects": {"a": {"repo": str(moved)}}})
+    work, _, _ = sync_code.sync("a")
+    assert (work / "v.txt").read_text(encoding="utf-8") == "新地址"
+    pr_work, _, _, _ = sync_code.sync_pr("a", 7)
+    assert (pr_work / "v.txt").read_text(encoding="utf-8") == "新地址"
+
+
 def test_sync_code_git_is_non_interactive_with_timeout(monkeypatch):
     seen = {}
 
