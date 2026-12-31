@@ -100,6 +100,13 @@ pub struct IncomingMessage {
     pub thread_id: Option<String>,
 }
 
+impl IncomingMessage {
+    /// 所在话题的第一条消息；不在话题里就是它自己（回复会把话题开在它上面）。
+    pub fn topic_root(&self) -> &str {
+        self.root_id.as_deref().filter(|_| self.thread_id.is_some()).unwrap_or(&self.message_id)
+    }
+}
+
 pub enum Status {
     Connecting,
     Connected,
@@ -115,7 +122,11 @@ pub struct Client {
     api: String,
     http: Result<HttpClient, &'static str>,
     token: Arc<Mutex<Option<Token>>>,
+    /// 用话题形式回复的消息（群消息），最近 `TOPIC_CAP` 条。
+    topics: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
+
+const TOPIC_CAP: usize = 1000;
 
 struct Token {
     value: String,
@@ -284,7 +295,20 @@ impl Client {
             api: api.trim_end_matches('/').to_owned(),
             http,
             token: Arc::new(Mutex::new(None)),
+            topics: Arc::default(),
         }
+    }
+
+    /// 之后对这条消息的所有回复（文字、卡片、文件、视频）都收进它的话题；发不进去时自动改为普通回复。
+    pub fn use_topic(&self, message_id: &str) {
+        let mut topics = self.topics.lock().unwrap_or_else(|e| e.into_inner());
+        if topics.iter().any(|m| m == message_id) {
+            return;
+        }
+        if topics.len() >= TOPIC_CAP {
+            topics.pop_front();
+        }
+        topics.push_back(message_id.to_string());
     }
 
     fn http(&self) -> Result<&HttpClient, String> {
@@ -391,11 +415,21 @@ impl Client {
             .await
     }
 
+    /// 同 `reply`，但以话题形式回复。
+    pub async fn reply_in_thread(&self, message_id: &str, text: &str) -> Result<Option<String>, String> {
+        self.reply_message(message_id, "text", json!({ "text": text }), true).await
+    }
+
     /// 用消息卡片回复（`msg_type: interactive`，content 是卡片 JSON 的字符串），返回新消息的 message_id。
     /// 卡片内容由调用方生成（见 `review_card::render` 或通用 Markdown 卡片）。
     pub async fn reply_card(&self, message_id: &str, card: &serde_json::Value) -> Result<Option<String>, String> {
         self.reply_content(message_id, "interactive", card.clone())
             .await
+    }
+
+    /// 同 `reply_card`，但以话题形式回复：原消息还没有话题就开一个，已有就接在里面。
+    pub async fn reply_card_in_thread(&self, message_id: &str, card: &serde_json::Value) -> Result<Option<String>, String> {
+        self.reply_message(message_id, "interactive", card.clone(), true).await
     }
 
     /// 上传文件到飞书并返回 `file_key`（需应用开启 `im:resource` 权限）。
@@ -547,13 +581,28 @@ impl Client {
         kind: &str,
         content: serde_json::Value,
     ) -> Result<Option<String>, String> {
+        let in_topic = self.topics.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|m| m == message_id);
+        if in_topic {
+            match self.reply_message(message_id, kind, content.clone(), true).await {
+                // 只有飞书明确拒绝才换普通回复重发；超时之类说不清发没发出去的不重发，免得发两遍
+                Err(e) if e.contains(REJECTED) => {}
+                sent => return sent,
+            }
+        }
+        self.reply_message(message_id, kind, content, false).await
+    }
+
+    async fn reply_message(&self, message_id: &str, kind: &str, content: serde_json::Value, in_thread: bool) -> Result<Option<String>, String> {
         if !valid_message_id(message_id) {
             return Err("消息 ID 不合法".into());
         }
-        let body = json!({
+        let mut body = json!({
             "msg_type": kind,
             "content": content.to_string(),
         });
+        if in_thread {
+            body["reply_in_thread"] = true.into();
+        }
         let api = &self.api;
         let url = format!("{api}/open-apis/im/v1/messages/{message_id}/reply");
         self.send_content(&url, body).await
@@ -878,11 +927,14 @@ fn feishu_error_detail(body: &str) -> Option<String> {
     Some(format!("：飞书错误码 {code}{hint}，{msg}"))
 }
 
+/// 飞书返回了错误码（请求没有生效）时，报错里都有这几个字。
+const REJECTED: &str = "飞书错误码";
+
 fn check_code(code: i64, operation: &str) -> Result<(), String> {
     match code {
         0 => Ok(()),
         10217 => Err(APP_DELETED.into()),
-        _ => Err(format!("{operation}失败（飞书错误码 {code}）")),
+        _ => Err(format!("{operation}失败（{REJECTED} {code}）")),
     }
 }
 
@@ -1866,6 +1918,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn topic_messages_are_answered_in_thread_and_fall_back_when_rejected() {
+        let config = || Config { app_id: "cli_test".into(), app_secret: "secret".into() };
+        let in_thread = |seen: &Arc<std::sync::Mutex<Vec<String>>>| -> Vec<bool> {
+            seen.lock().unwrap().iter().filter(|r| r.contains("/reply ")).map(|r| r.contains("\"reply_in_thread\":true")).collect()
+        };
+        let (base, seen) = mock_feishu(r#"{"code":0,"data":{"message_id":"om_new"}}"#).await;
+        let client = Client::with_base_url(config(), &base);
+        client.use_topic("om_group");
+        client.reply("om_group", "a").await.unwrap();
+        client.reply_card("om_group", &json!({})).await.unwrap();
+        client.reply("om_p2p", "b").await.unwrap();
+        assert_eq!(in_thread(&seen), [true, true, false]);
+        // 飞书拒绝话题回复：换普通回复再发一次
+        let (base, seen) = mock_feishu(r#"{"code":230071}"#).await;
+        let client = Client::with_base_url(config(), &base);
+        client.use_topic("om_group");
+        assert!(client.reply("om_group", "a").await.is_err());
+        assert_eq!(in_thread(&seen), [true, false]);
+    }
+
+    #[tokio::test]
     async fn reply_card_posts_interactive_card_body() {
         let (base, seen) = mock_feishu(r#"{"code":0,"data":{"message_id":"om_card"}}"#).await;
         let client = Client::with_base_url(
@@ -1890,6 +1963,12 @@ mod tests {
         let content: serde_json::Value = serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
         assert_eq!(content, card);
         assert_eq!(content["header"]["template"], "blue");
+        assert!(body.get("reply_in_thread").is_none(), "普通回复不进话题");
+        client.reply_card_in_thread("om_topic", &card).await.unwrap();
+        let reqs = seen.lock().unwrap().clone();
+        let req = reqs.iter().find(|r| r.starts_with("POST /open-apis/im/v1/messages/om_topic/reply")).unwrap();
+        let body: serde_json::Value = serde_json::from_str(req.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["reply_in_thread"], true);
         // 不合法的消息 id 不发请求
         assert!(client.reply_card("om/../x", &card).await.is_err());
     }

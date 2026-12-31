@@ -36,6 +36,12 @@ struct FakeTransport {
     cards: Mutex<Vec<(String, serde_json::Value)>>,
     /// 为 true 时卡片回复失败（文本回复不受影响）。
     fail_card: AtomicBool,
+    /// 以话题形式发出的卡片：话题开在哪条消息上
+    threads: Mutex<Vec<String>>,
+    /// 这些消息下发不了话题（已撤回等）
+    no_thread: Mutex<Vec<String>>,
+    /// 登记了用话题回复的消息
+    topics: Mutex<Vec<String>>,
     /// 发出的文件附件：(回复的消息 id, 文件名, 字节内容)。
     files: Mutex<Vec<(String, String, Vec<u8>)>>,
     /// 为 true 时文件回复失败。
@@ -67,6 +73,9 @@ impl FakeTransport {
             fail_reply: AtomicBool::new(false),
             cards: Mutex::new(Vec::new()),
             fail_card: AtomicBool::new(false),
+            threads: Mutex::default(),
+            no_thread: Mutex::default(),
+            topics: Mutex::default(),
             files: Mutex::new(Vec::new()),
             fail_file: AtomicBool::new(false),
             videos: Mutex::new(Vec::new()),
@@ -184,6 +193,29 @@ impl Transport for FakeTransport {
             self.cards.lock().unwrap().push((message_id.to_string(), card.clone()));
             let n = self.replies.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(Some(format!("om_reply_{n}")))
+        })
+    }
+
+    fn use_topic(&self, message_id: &str) {
+        self.topics.lock().unwrap().push(message_id.to_string());
+    }
+
+    fn reply_in_thread<'a>(&'a self, message_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            let sent = self.reply(message_id, text).await?;
+            self.log.lock().unwrap().push(format!("text-in-thread {message_id}"));
+            Ok(sent)
+        })
+    }
+
+    fn reply_card_in_thread<'a>(&'a self, message_id: &'a str, card: &'a serde_json::Value) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            if self.no_thread.lock().unwrap().iter().any(|m| m == message_id) {
+                return Err("消息已撤回".to_string());
+            }
+            let sent = self.reply_card(message_id, card).await?;
+            self.threads.lock().unwrap().push(message_id.to_string());
+            Ok(sent)
         })
     }
 
@@ -882,6 +914,7 @@ async fn owner_p2p_uses_virtual_group_and_is_not_registered() {
     assert_eq!(r.group_name, "私聊自测");
     assert!(config::load().unwrap().bots[0].groups.is_empty(), "私聊不登记成群");
     assert!(h.lark.docs.lock().unwrap().is_empty(), "私聊不建文档");
+    assert!(t.topics.lock().unwrap().is_empty(), "私聊不开话题");
 }
 
 #[tokio::test]
@@ -1191,13 +1224,83 @@ async fn pr_link_triggers_review_card_and_saves_state() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     t.msg(pr_message("om_2", REVIEW_PR));
     until("复审发出卡片", || t.cards.lock().unwrap().len() >= 2).await;
-    assert_eq!(t.cards.lock().unwrap()[1].0, "om_2");
+    assert_eq!(t.cards.lock().unwrap()[1].0, "om_1", "复审结果进第一次那条消息的话题");
     assert!(h.run_for("om_2").is_some(), "审完可以马上复审");
-    assert!(t.replies_to("om_2").is_empty(), "不回「刚审过」");
+    assert!(t.topics.lock().unwrap().iter().any(|m| m == "om_2"), "群里的回复都进话题");
+    until("新消息下指路", || !t.replies_to("om_2").is_empty()).await;
+    assert_eq!(t.replies_to("om_2"), vec!["demo-service #29 第 2 轮审完了：还有 2 项发现，详情在这个 PR 的话题里。"]);
+    until("指路也用话题回复", || t.log().iter().any(|l| l == "text-in-thread om_2")).await;
     // 普通聊天（没 @、没链接）不触发
     t.msg(pr_message("om_3", "今天发版吗"));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(h.run_for("om_3").is_none() && t.replies_to("om_3").is_empty());
+}
+
+fn review_harness() -> H {
+    harness_with(
+        cfg_with(vec![review_bot("b1")]),
+        |dir| Some(fake_agent::make(dir, Mode::Replay { fixture: &fixture_path("claude-review.jsonl"), code: 0 })),
+        FakeLark::default(),
+    )
+}
+
+/// 发一条消息，等它那轮审查的卡片发出来、收尾完成，返回卡片。
+async fn review_round(h: &H, t: &FakeTransport, m: IncomingMessage) -> (String, serde_json::Value) {
+    let (mid, n) = (m.message_id.clone(), t.cards.lock().unwrap().len());
+    t.msg(m);
+    until("发出审查卡片", || t.cards.lock().unwrap().len() > n).await;
+    until("本轮收尾", || {
+        h.run_for(&mid).is_some_and(|r| r.reply_message_id.is_some()) && t.log().iter().any(|l| l.starts_with(&format!("reaction- {mid}")))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let card = t.cards.lock().unwrap()[n].clone();
+    card
+}
+
+/// 同一个群、同一个 PR 的各轮结果都进同一个话题：第 2 轮起标题带轮次、@ 发起人；话题里 @ 机器人不用再贴链接。
+#[tokio::test]
+async fn review_rounds_of_one_pr_share_a_topic() {
+    let h = review_harness();
+    let t = start_connected(&h, "b1").await;
+    let (mid, card) = review_round(&h, &t, pr_message("om_1", REVIEW_PR)).await;
+    assert_eq!(mid, "om_1");
+    assert!(!card.to_string().contains("<at id="), "第一轮不用 @：话题就开在对方的消息上");
+    let (mid, card) = review_round(&h, &t, pr_message("om_2", REVIEW_PR)).await;
+    assert_eq!(mid, "om_1");
+    assert_eq!(card["header"]["title"]["content"], "代码审查 demo-service #29 第 2 轮，2 项发现");
+    assert!(card.to_string().contains("<at id=ou_user></at>"), "{card}");
+
+    // 话题里只 @ 机器人说「复审」
+    let mut m = pr_message("om_3", "复审");
+    m.mentions_bot = true;
+    m.thread_id = Some("omt_1".into());
+    m.root_id = Some("om_1".into());
+    m.parent_id = Some("om_1".into());
+    let (mid, card) = review_round(&h, &t, m).await;
+    assert_eq!(mid, "om_1");
+    assert_eq!(card["header"]["title"]["content"], "代码审查 demo-service #29 第 3 轮，2 项发现");
+    assert!(t.replies_to("om_3").is_empty(), "就在话题里，不用再指路");
+    assert_eq!(*t.threads.lock().unwrap(), vec!["om_1"; 3]);
+}
+
+/// 第一条消息撤回了：话题改开在这次的消息上，之后的结果跟着走。
+#[tokio::test]
+async fn review_topic_moves_when_first_message_is_gone() {
+    let h = review_harness();
+    let t = start_connected(&h, "b1").await;
+    review_round(&h, &t, pr_message("om_1", REVIEW_PR)).await;
+    t.no_thread.lock().unwrap().push("om_1".into());
+    assert_eq!(review_round(&h, &t, pr_message("om_2", REVIEW_PR)).await.0, "om_2");
+    assert!(t.replies_to("om_2").is_empty(), "话题就开在这条消息上，不用指路");
+    assert_eq!(review_round(&h, &t, pr_message("om_3", REVIEW_PR)).await.0, "om_2");
+    // 话题完全发不了：退回普通卡片回复
+    t.no_thread.lock().unwrap().extend(["om_2".to_string(), "om_4".to_string()]);
+    let (mid, card) = review_round(&h, &t, pr_message("om_4", REVIEW_PR)).await;
+    assert_eq!(mid, "om_4");
+    assert!(card["header"]["title"]["content"].as_str().unwrap().contains("第 4 轮"));
+    assert_eq!(*t.threads.lock().unwrap(), vec!["om_1", "om_2", "om_2"]);
+    assert!(t.replies_to("om_4").is_empty());
 }
 
 /// 引用一条 PR 链接消息再 @ 审查机器人（本条只有 @）：读被引用的消息，按里面的 PR 链接审查，不回用法提示。

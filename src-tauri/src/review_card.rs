@@ -315,6 +315,38 @@ pub fn card_title(r: &ReviewResult) -> String {
     }
 }
 
+/// 带轮次的标题：`代码审查 demo-service #29 第 2 轮，3 项发现`。
+/// 第一轮却带着上一轮的结论（之前的轮次没归进话题）时不写轮次，免得自相矛盾。
+fn round_title(r: &ReviewResult, round: u32) -> String {
+    let title = card_title(r);
+    if round < 2 && is_incremental(r) {
+        return title;
+    }
+    match title.split_once('，') {
+        Some((head, tail)) => format!("{head} 第 {round} 轮，{tail}"),
+        None => title,
+    }
+}
+
+/// 话题里的审查卡片：标题带轮次；`at` 是要提醒的人的 open_id（复审时发起人不一定在看这个话题）。
+pub fn render_round(r: &ReviewResult, comment: &CommentOutcome, round: u32, at: Option<&str>) -> Value {
+    let mut card = render(r, comment);
+    card["header"]["title"]["content"] = round_title(r, round).into();
+    if let (Some(id), Some(els)) = (at, card["elements"].as_array_mut()) {
+        els.insert(0, md(format!("<at id={id}></at> 第 {round} 轮审完了")));
+    }
+    card
+}
+
+/// 复审是在话题外发起的：在那条消息下说一句结论和去哪看。
+pub fn topic_pointer(r: &ReviewResult, round: u32) -> String {
+    let result = match r.open_findings().len() {
+        0 => "未发现问题".to_string(),
+        n => format!("还有 {n} 项发现"),
+    };
+    format!("{} #{} 第 {round} 轮审完了：{result}，详情在这个 PR 的话题里。", r.repo, r.pr)
+}
+
 /// 这是不是一轮增量复审（结果里有上一轮的遗留或已处理项）。
 fn is_incremental(r: &ReviewResult) -> bool {
     r.findings.iter().any(|f| f.status != FindingStatus::New)

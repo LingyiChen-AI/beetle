@@ -191,6 +191,18 @@ pub struct RunStore {
     conn: Mutex<Connection>,
 }
 
+/// 一个 PR 在某个群里的审查话题：各轮结果都发进同一个话题。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrTopic {
+    /// 话题开在哪条消息上。
+    pub anchor: String,
+    /// 已经审了几轮。
+    pub rounds: u32,
+}
+
+/// 审查话题多久没动静就清掉（和运行日志的保留天数无关：日志可能只留几天，PR 会拖得更久）。
+const PR_TOPIC_KEEP_DAYS: i64 = 180;
+
 /// `session_for_reply` 的结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplySession {
@@ -357,7 +369,19 @@ impl RunStore {
                 elapsed_ms INTEGER NOT NULL,
                 error TEXT
             );
-            CREATE INDEX IF NOT EXISTS idx_db_queries_at ON db_queries(at DESC);",
+            CREATE INDEX IF NOT EXISTS idx_db_queries_at ON db_queries(at DESC);
+            CREATE TABLE IF NOT EXISTS run_topics (run_id TEXT PRIMARY KEY, anchor TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS idx_run_topics_anchor ON run_topics(anchor);
+            CREATE TABLE IF NOT EXISTS pr_topics (
+                bot_id TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                pr_key TEXT NOT NULL,
+                pr_url TEXT NOT NULL,
+                anchor TEXT NOT NULL,
+                rounds INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (bot_id, chat_id, pr_key)
+            );",
         )
         .map_err(db_err)?;
         migrate(&conn).map_err(db_err)?;
@@ -587,6 +611,64 @@ impl RunStore {
         .map_err(db_err)
     }
 
+    /// 记下这次运行在哪个话题里（话题的第一条消息）。
+    pub fn save_run_topic(&self, run_id: &str, anchor: &str) -> Result<(), String> {
+        self.lock()?
+            .execute("INSERT OR REPLACE INTO run_topics (run_id, anchor) VALUES (?1, ?2)", params![run_id, anchor])
+            .map(|_| ())
+            .map_err(db_err)
+    }
+
+    /// 同一个人在这个话题里最近一次的会话，用来接着聊。只找本人的：别人的会话里可能有只给他看的内容。
+    pub fn session_for_topic(&self, bot_id: &str, chat_id: &str, anchor: &str, sender_union_id: &str) -> Result<Option<ReplySession>, String> {
+        let conn = self.lock()?;
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT r.session_id, r.engine FROM run_topics t JOIN runs r ON r.id = t.run_id \
+                 WHERE t.anchor=?3 AND r.bot_id=?1 AND r.chat_id=?2 AND r.sender_union_id=?4 AND r.session_id IS NOT NULL \
+                 ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1",
+                params![bot_id, chat_id, anchor, sender_union_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        row.map(|(session_id, eng)| Ok(ReplySession { session_id, engine: engine_parse(&eng)?, sender_union_id: Some(sender_union_id.to_string()) }))
+            .transpose()
+    }
+
+    /// 这个 PR 在群里的审查话题；还没审过为 None。
+    pub fn pr_topic(&self, bot_id: &str, chat_id: &str, pr_key: &str) -> Result<Option<PrTopic>, String> {
+        self.lock()?
+            .query_row(
+                "SELECT anchor, rounds FROM pr_topics WHERE bot_id = ?1 AND chat_id = ?2 AND pr_key = ?3",
+                params![bot_id, chat_id, pr_key],
+                |r| Ok(PrTopic { anchor: r.get(0)?, rounds: r.get(1)? }),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
+    pub fn save_pr_topic(&self, bot_id: &str, chat_id: &str, pr_key: &str, pr_url: &str, anchor: &str, rounds: u32) -> Result<(), String> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        self.lock()?
+            .execute(
+                "INSERT OR REPLACE INTO pr_topics (bot_id, chat_id, pr_key, pr_url, anchor, rounds, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![bot_id, chat_id, pr_key, pr_url, anchor, rounds, now],
+            )
+            .map(|_| ())
+            .map_err(db_err)
+    }
+
+    /// 开在某条消息上的话题是哪些 PR 的（一条消息贴了多个链接时有多个）。
+    pub fn pr_topic_urls(&self, bot_id: &str, chat_id: &str, anchor: &str) -> Result<Vec<String>, String> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT pr_url FROM pr_topics WHERE bot_id = ?1 AND chat_id = ?2 AND anchor = ?3 ORDER BY pr_key")
+            .map_err(db_err)?;
+        let urls = stmt.query_map(params![bot_id, chat_id, anchor], |r| r.get(0)).map_err(db_err)?;
+        urls.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
     /// 删除 started_at 早于 `days` 天前的运行及其步骤，返回删除的运行数。
     pub fn purge_older_than(&self, days: u32) -> Result<usize, String> {
         let now = SystemTime::now()
@@ -603,6 +685,9 @@ impl RunStore {
         .map_err(db_err)?;
         let n = tx
             .execute("DELETE FROM runs WHERE started_at < ?1", params![cutoff])
+            .map_err(db_err)?;
+        tx.execute("DELETE FROM run_topics WHERE run_id NOT IN (SELECT id FROM runs)", []).map_err(db_err)?;
+        tx.execute("DELETE FROM pr_topics WHERE updated_at < ?1", params![now - PR_TOPIC_KEEP_DAYS * 86_400_000])
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(n)
@@ -768,6 +853,22 @@ mod tests {
         store.insert_run(&run("second", "b1", 100)).unwrap();
         let ids: Vec<String> = store.list_runs(None, 10).unwrap().into_iter().map(|r| r.id).collect();
         assert_eq!(ids, vec!["second", "first"]);
+    }
+
+    #[test]
+    fn pr_topic_is_per_bot_chat_and_pr() {
+        let (_d, store) = open_store();
+        let (k, u) = ("gitee/o/r#1", "https://gitee.com/o/r/pulls/1");
+        assert_eq!(store.pr_topic("b1", "oc_x", k).unwrap(), None);
+        store.save_pr_topic("b1", "oc_x", k, u, "om_1", 1).unwrap();
+        store.save_pr_topic("b1", "oc_x", k, u, "om_2", 2).unwrap();
+        assert_eq!(store.pr_topic("b1", "oc_x", k).unwrap(), Some(PrTopic { anchor: "om_2".into(), rounds: 2 }));
+        assert_eq!(store.pr_topic("b1", "oc_y", k).unwrap(), None);
+        assert_eq!(store.pr_topic("b2", "oc_x", k).unwrap(), None);
+        assert_eq!(store.pr_topic_urls("b1", "oc_x", "om_2").unwrap(), vec![u.to_string()]);
+        assert!(store.pr_topic_urls("b1", "oc_x", "om_1").unwrap().is_empty());
+        store.purge_older_than(1).unwrap();
+        assert!(store.pr_topic("b1", "oc_x", k).unwrap().is_some(), "清运行日志不清近期的话题");
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::agent::{AgentEngine, PromptContext, claude::Claude, codex::Codex};
 use crate::dispatcher::queue::{Executor, Queue};
 use crate::dispatcher::pr_link::{self, PrDedupe, PrRef};
 use crate::pr_comment::CommentOutcome;
-use crate::dispatcher::{AgentNoticeThrottle, Decision, Dedupe, Job, append_quoted_prs, attach_resume, copy, decide_all, wants_quoted_prs};
+use crate::dispatcher::{AgentNoticeThrottle, Decision, Dedupe, Job, append_quoted_prs, attach_resume, copy, decide_all, topic_without_link, wants_quoted_prs};
 use crate::feishu::lark_cli::{LarkOps, SystemLark};
 use crate::feishu::transport::{self, CardAction, Client, Config, IncomingMessage, MediaRef, SentMessage, Status};
 use crate::onboard;
@@ -117,6 +117,16 @@ pub trait Transport: Send + Sync {
     fn reply_card<'a>(&'a self, _message_id: &'a str, _card: &'a serde_json::Value) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async { Err("传输层不支持卡片消息".to_string()) })
     }
+    /// 之后对这条消息的所有回复都收进它的话题。默认什么都不做（照常回复）。
+    fn use_topic(&self, _message_id: &str) {}
+    /// 以话题形式回复文字。默认退回普通回复。
+    fn reply_in_thread<'a>(&'a self, message_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<Option<String>, String>> {
+        self.reply(message_id, text)
+    }
+    /// 以话题形式用卡片回复：原消息还没有话题就开一个。默认不支持（调用方退回普通回复）。
+    fn reply_card_in_thread<'a>(&'a self, _message_id: &'a str, _card: &'a serde_json::Value) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Err("传输层不支持话题回复".to_string()) })
+    }
     /// 上传并用文件消息回复，返回新消息的 message_id。默认不支持。
     fn reply_file<'a>(&'a self, _message_id: &'a str, _file_name: &'a str, _bytes: &'a [u8]) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async { Err("传输层不支持文件消息".to_string()) })
@@ -171,8 +181,20 @@ impl Transport for FeishuTransport {
         Box::pin(self.0.reply(message_id, text))
     }
 
+    fn reply_in_thread<'a>(&'a self, message_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(self.0.reply_in_thread(message_id, text))
+    }
+
+    fn use_topic(&self, message_id: &str) {
+        self.0.use_topic(message_id);
+    }
+
     fn reply_card<'a>(&'a self, message_id: &'a str, card: &'a serde_json::Value) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(self.0.reply_card(message_id, card))
+    }
+
+    fn reply_card_in_thread<'a>(&'a self, message_id: &'a str, card: &'a serde_json::Value) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(self.0.reply_card_in_thread(message_id, card))
     }
 
     fn reply_file<'a>(&'a self, message_id: &'a str, file_name: &'a str, bytes: &'a [u8]) -> BoxFuture<'a, Result<Option<String>, String>> {
@@ -811,6 +833,16 @@ impl Inner {
             log(format!("机器人 {} 已不在配置里，忽略消息 {}", shared.bot_id, msg.message_id));
             return;
         };
+        let mut msg = msg;
+        // 在某个 PR 的审查话题里 @ 机器人（如「复审」）：不用再贴链接
+        if let Some(anchor) = topic_without_link(&msg, &bot).map(String::from) {
+            match self.deps.runner.store.pr_topic_urls(&bot.id, &msg.chat_id, &anchor) {
+                Ok(urls) => {
+                    append_quoted_prs(&mut msg, &urls.join(" "));
+                }
+                Err(e) => log(format!("查审查话题失败：{e}")),
+            }
+        }
         // 引用一条 PR 链接再 @ 审查机器人：先读被引用的消息（要走 lark-cli，放后台），把里面的 PR 链接接上再分发
         if wants_quoted_prs(&msg, &bot) {
             let (inner, shared, queue, lark) = (self.clone(), shared.clone(), queue.clone(), self.deps.lark.clone());
@@ -852,6 +884,10 @@ impl Inner {
             decide_all(&msg, &bot, owner.as_deref(), &mut seen, &mut prs)
         };
         for decision in decisions {
+            // 群里一问一答都收在提问那条消息的话题里，接着问也在里面；私聊照常回复
+            if msg.is_group && !matches!(decision, Decision::Ignore(_)) {
+                shared.transport.use_topic(&msg.message_id);
+            }
             match decision {
                 Decision::Ignore(reason) => {
                     if owner.is_none() && reason == "not-allowed" {
@@ -959,6 +995,13 @@ impl Inner {
             }
             if let Err(e) = self.deps.runner.store.insert_run(&rec) {
                 log(format!("写入排队记录失败：{e}"));
+            }
+            if job.msg.is_group {
+                // 点卡片接着做的，客户端可能重启过，这里再登记一次
+                shared.transport.use_topic(&mid);
+                if let Err(e) = self.deps.runner.store.save_run_topic(&run_id, job.msg.topic_root()) {
+                    log(format!("记录运行所在话题失败：{e}"));
+                }
             }
             {
                 let mut recent = lock(&self.recent);
@@ -1288,7 +1331,7 @@ impl Inner {
                     }
                 }
             }
-            self.reply_review(&t, &mut rec, &text, job.pr.as_ref()).await;
+            self.reply_review(&t, &mut rec, &text, job.pr.as_ref(), &msg).await;
             crate::workspace::cleanup_reply_files(&crate::workspace::reply_files_dir_for(&bot.id, &group.slug, &job.run_id));
             return;
         }
@@ -1334,7 +1377,7 @@ impl Inner {
     /// 审 PR 时解析不了：记失败，群里只回「审查没有完成」，原文留在运行记录里（多半是中间状态，不能当结论）；
     /// 被 @ 问问题（没有 PR）时解析不了就把（runner 已打码的）原文当纯文本发出去，并在运行记录里注明。卡片里的文字再过一遍打码。
     /// 运行记录的 `final_reply` 存解析后的 JSON，界面按卡片样式预览。
-    async fn reply_review(&self, t: &Arc<dyn Transport>, rec: &mut RunRecord, text: &str, pr: Option<&PrRef>) {
+    async fn reply_review(&self, t: &Arc<dyn Transport>, rec: &mut RunRecord, text: &str, pr: Option<&PrRef>, msg: &IncomingMessage) {
         let result = match review_card::parse(text) {
             Ok(r) => r.redacted(),
             // 审 PR 却拿不到审查结果：最终回复多半是「还在审」之类的中间话，不能当结论发进群
@@ -1357,7 +1400,7 @@ impl Inner {
         }
         // 保存本轮结果：PR 取触发时识别的；@ 触发的从结果里的链接认
         let target = pr.cloned().or_else(|| pr_link::find_pr_links(&result.url).into_iter().next());
-        let comment = match target {
+        let comment = match target.clone() {
             Some(p) => {
                 let r = result.clone();
                 let pr_for_save = p.clone();
@@ -1382,8 +1425,12 @@ impl Inner {
                 CommentOutcome::Skipped
             }
         };
-        let card = review_card::render(&result, &comment);
-        match t.reply_card(&rec.trigger_message_id, &card).await {
+        // 私聊里只有一个人，不用话题归集
+        let sent = match target.filter(|_| msg.is_group) {
+            Some(p) => self.send_to_topic(t, &rec.bot_id, &p, &result, &comment, msg).await,
+            None => t.reply_card(&rec.trigger_message_id, &review_card::render(&result, &comment)).await,
+        };
+        match sent {
             Ok(id) => {
                 rec.reply_message_id = id;
                 if let Err(e) = self.deps.runner.store.update_run(rec) {
@@ -1397,6 +1444,53 @@ impl Inner {
                 self.reply_and_record(t, rec, &review_card::render_text(&result, &comment)).await;
             }
         }
+    }
+
+    /// 把审查卡片发进这个 PR 在本群的话题：第一次审就开在触发消息上，以后每一轮都接在里面。
+    /// 原来的话题发不进去（消息已撤回等）就改开在这次的消息上；还不行就当普通回复发，结果不能丢。
+    async fn send_to_topic(
+        &self,
+        t: &Arc<dyn Transport>,
+        bot_id: &str,
+        pr: &PrRef,
+        result: &review_card::ReviewResult,
+        comment: &CommentOutcome,
+        msg: &IncomingMessage,
+    ) -> Result<Option<String>, String> {
+        let store = &self.deps.runner.store;
+        let prev = store.pr_topic(bot_id, &msg.chat_id, &pr.key()).unwrap_or_else(|e| {
+            log(format!("查 PR {} 的审查话题失败：{e}", pr.url()));
+            None
+        });
+        let round = prev.as_ref().map_or(0, |p| p.rounds) + 1;
+        let here = msg.topic_root();
+        let at = (round > 1 && !msg.from_bot).then_some(msg.sender_open_id.as_str()).filter(|s| !s.is_empty());
+        let card = review_card::render_round(result, comment, round, at);
+        let mut anchor = prev.map_or_else(|| here.to_string(), |p| p.anchor);
+        let mut sent = t.reply_card_in_thread(&anchor, &card).await;
+        if let Err(e) = &sent
+            && anchor != here
+        {
+            log(format!("PR {} 原来的话题（{anchor}）发不进去，改开在 {here}：{e}", pr.url()));
+            anchor = here.to_string();
+            sent = t.reply_card_in_thread(&anchor, &card).await;
+        }
+        let in_topic = sent.is_ok();
+        if let Err(e) = &sent {
+            log(format!("PR {} 的审查结果发不了话题，改为普通回复：{e}", pr.url()));
+            sent = t.reply_card(&msg.message_id, &card).await;
+        }
+        if let Err(e) = store.save_pr_topic(bot_id, &msg.chat_id, &pr.key(), &pr.url(), &anchor, round) {
+            log(format!("保存 PR {} 的审查话题失败：{e}", pr.url()));
+        }
+        if in_topic
+            && anchor != here
+            // 同样用话题回复，和审查卡片一个样式，都收在原消息的框里
+            && let Err(e) = t.reply_in_thread(&msg.message_id, &review_card::topic_pointer(result, round)).await
+        {
+            log(format!("回复消息 {} 失败：{e}", msg.message_id));
+        }
+        sent
     }
 
     async fn finish_cancelled(&self, t: &Arc<dyn Transport>, run_id: &str) {

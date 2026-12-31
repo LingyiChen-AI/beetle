@@ -193,6 +193,13 @@ pub fn wants_quoted_prs(msg: &IncomingMessage, bot: &Bot) -> bool {
         && pr_link::find_pr_links(&msg.text).is_empty()
 }
 
+/// 在审查话题里 @ 机器人、没带链接：返回话题开在哪条消息上，由调用方查出是哪个 PR 接到文本后面。
+pub fn topic_without_link<'a>(msg: &'a IncomingMessage, bot: &Bot) -> Option<&'a str> {
+    msg.thread_id.as_ref()?;
+    let root = msg.root_id.as_deref()?;
+    (bot.is_code_review() && wants_quoted_prs(&IncomingMessage { parent_id: Some(root.to_string()), ..msg.clone() }, bot)).then_some(root)
+}
+
 /// 把被引用消息里的 PR 链接接到本条文本后面（只接链接，不带被引用消息的其它内容）；没有链接返回 false。
 pub fn append_quoted_prs(msg: &mut IncomingMessage, quoted: &str) -> bool {
     let links = pr_link::find_pr_links(quoted);
@@ -203,15 +210,22 @@ pub fn append_quoted_prs(msg: &mut IncomingMessage, quoted: &str) -> bool {
     !links.is_empty()
 }
 
-/// 用户回复的是这个机器人之前的某条回复时续聊，但必须同时满足：
+/// 用户回复的是这个机器人之前的某条回复，或在同一个话题里接着问时续聊，但必须同时满足：
 /// - 该会话用的引擎与机器人当前引擎一致（引擎换过则开新会话）；
 /// - 本次发送人的 union_id 与当时触发人的 union_id 相同（任一方未知都不续）。否则开新会话：
 ///   会话上下文里可能有当时触发人才能看的内容（例如主人让机器人读过的私聊），别人回复机器人消息不能把它续出来。
 ///
 /// 查库失败按没有处理。
 pub fn attach_resume(mut job: Job, bot: &Bot, store: &RunStore) -> Job {
-    let Some(parent) = job.msg.parent_id.as_deref() else { return job };
-    let Ok(Some(prev)) = store.session_for_reply(&bot.id, &job.msg.chat_id, parent) else { return job };
+    let chat = &job.msg.chat_id;
+    let by_reply = job.msg.parent_id.as_deref().and_then(|p| store.session_for_reply(&bot.id, chat, p).ok().flatten());
+    // 在话题里直接说话时，「回复的消息」是话题的第一条，不是机器人的回复，要按话题找；代码审查每轮都重新审，不续
+    let by_topic = || {
+        let sender = job.msg.sender_union_id.as_deref().filter(|s| !s.is_empty())?;
+        job.msg.thread_id.as_ref().filter(|_| !bot.is_code_review())?;
+        store.session_for_topic(&bot.id, chat, job.msg.topic_root(), sender).ok().flatten()
+    };
+    let Some(prev) = by_reply.or_else(by_topic) else { return job };
     let same_sender = matches!(
         (prev.sender_union_id.as_deref(), job.msg.sender_union_id.as_deref()),
         (Some(a), Some(b)) if !a.is_empty() && a == b
@@ -569,6 +583,28 @@ mod tests {
         // 引用的不是机器人的回复 / 没有引用：不续聊
         assert_eq!(attach_resume(job_replying_to(Some("om_other")), &b, &store).resume, None);
         assert_eq!(attach_resume(job_replying_to(None), &b, &store).resume, None);
+    }
+
+    /// 在话题里接着问（回复的是话题第一条，不是机器人那条）：续上本人在这个话题里的会话。
+    #[test]
+    fn message_in_same_topic_resumes_own_session() {
+        let (_d, store) = store_with_reply(Engine::Claude);
+        store.save_run_topic("r1", "om_root").unwrap();
+        let b = bot(vec![], false);
+        let in_topic = |root: &str| {
+            let mut j = job_replying_to(Some(root));
+            j.msg.root_id = Some(root.into());
+            j.msg.thread_id = Some("omt_1".into());
+            j
+        };
+        assert_eq!(attach_resume(in_topic("om_root"), &b, &store).resume.as_deref(), Some("s1"));
+        assert_eq!(attach_resume(in_topic("om_else"), &b, &store).resume, None, "别的话题");
+        let mut j = in_topic("om_root");
+        j.msg.sender_union_id = Some("on_other".into());
+        assert_eq!(attach_resume(j, &b, &store).resume, None, "别人在话题里问，不续本人的会话");
+        let mut j = in_topic("om_root");
+        j.msg.thread_id = None;
+        assert_eq!(attach_resume(j, &b, &store).resume, None, "只是引用，不在话题里");
     }
 
     /// 审查 S1：别人回复机器人给主人的那条消息，不能续上主人的会话（里面可能有主人的私聊内容）。
